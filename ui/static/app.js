@@ -702,6 +702,11 @@ function syncContextualStagesWithActiveModel() {
           state.texImagePath = imgPath;
           state.texImageUrl = imgUrl;
           showDropPreview('texImgPreview', 'texDropHint', 'texImgMeta', imgUrl, 'Авто-референс модели', 0);
+          const geoUsedRmbg = (model?.versions || []).some(v => v.kind === 'geo' && v.params?.remove_background === true)
+            || Boolean(refJob?.params?.remove_background);
+          if ($('tex_remove_background')) {
+            $('tex_remove_background').checked = geoUsedRmbg;
+          }
         }
       }
     } else if (!state.texMeshPath) {
@@ -1215,7 +1220,10 @@ function bindUI() {
     state.geoImagePath = info.path;
     state.geoImageUrl = info.url;
     $('btnClearGeoImg').classList.remove('hidden');
-    $('geo_remove_background').checked = !info.filename.toLowerCase().includes('rgba');
+    const needRmbg = (info.has_transparency === false)
+      ? true
+      : (info.has_alpha === false ? true : !info.filename.toLowerCase().includes('rgba'));
+    $('geo_remove_background').checked = needRmbg;
   });
   $('btnClearGeoImg').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1231,6 +1239,10 @@ function bindUI() {
     state.texImagePath = info.path;
     state.texImageUrl = info.url;
     state.texCustomImgUploaded = true;
+    const needRmbg = (info.has_transparency === false)
+      ? true
+      : (info.has_alpha === false ? true : !info.filename.toLowerCase().includes('rgba'));
+    if ($('tex_remove_background')) $('tex_remove_background').checked = needRmbg;
   });
 
   window.addEventListener('paste', async (e) => {
@@ -1239,14 +1251,19 @@ function bindUI() {
     const file = item.getAsFile();
     if (!file) return;
     const info = await uploadOne(file);
+    const needRmbg = (info.has_transparency === false)
+      ? true
+      : (info.has_alpha === false ? true : !info.filename.toLowerCase().includes('rgba'));
     if (state.stage === 'texture') {
       state.texImagePath = info.path;
       state.texImageUrl = info.url;
       state.texCustomImgUploaded = true;
+      if ($('tex_remove_background')) $('tex_remove_background').checked = needRmbg;
       showDropPreview('texImgPreview', 'texDropHint', 'texImgMeta', info.url, info.filename, info.size);
     } else {
       state.geoImagePath = info.path;
       state.geoImageUrl = info.url;
+      $('geo_remove_background').checked = needRmbg;
       $('btnClearGeoImg').classList.remove('hidden');
       showDropPreview('geoImgPreview', 'geoDropHint', 'geoImgMeta', info.url, info.filename, info.size);
       switchStage('create');

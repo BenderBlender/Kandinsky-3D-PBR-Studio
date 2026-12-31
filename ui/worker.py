@@ -184,6 +184,77 @@ def _unrotate_mesh(mesh: trimesh.Trimesh) -> trimesh.Trimesh:
     return trimesh.Trimesh(unrotated, np.asarray(mesh.faces), process=False, validate=False)
 
 
+def _prepare_tex_source_image(
+    image_path: str | Path,
+    params: dict[str, Any],
+    settings: dict[str, Any],
+    *,
+    unload_geo_cb=None,
+) -> Image.Image:
+    """Load and guarantee an RGBA conditioning image BEFORE loading the 25 GB texture DiT.
+
+    Auto-runs RMBG-2.0 when input lacks an alpha channel (e.g. RGB/L) even if
+    `remove_background` was left False, or when `remove_background=True` on an
+    opaque RGBA image whose alpha channel is uniformly >= 250.
+    """
+    img_p = Path(image_path)
+    if not image_path or not img_p.is_file():
+        raise FileNotFoundError(f"Референсное изображение не найдено: {image_path}")
+
+    with Image.open(img_p) as src:
+        source_img = src.copy()
+
+    if source_img.mode == "P" and "transparency" in source_img.info:
+        source_img = source_img.convert("RGBA")
+    elif source_img.mode == "LA":
+        source_img = source_img.convert("RGBA")
+
+    want_rmbg = bool(params.get("remove_background"))
+    has_alpha = source_img.mode == "RGBA"
+    opaque_rgba = False
+    if has_alpha:
+        min_alpha, _ = source_img.getchannel("A").getextrema()
+        opaque_rgba = int(min_alpha) >= 250
+
+    if not has_alpha or (want_rmbg and opaque_rgba):
+        reason = (
+            f"входное изображение без альфа-канала ({source_img.mode})"
+            if not has_alpha
+            else "запрошено удаление фона для непрозрачного RGBA"
+        )
+        emit({"type": "stage", "stage": "rmbg", "message": f"Удаление фона (RMBG-2.0): {reason}..."})
+        if unload_geo_cb is not None:
+            unload_geo_cb()
+        from kandinsky3d.background_removal import RMBGBackgroundRemover
+
+        rmbg_src, rmbg_opts = _resolve_rmbg_source(settings)
+        bg_remover = None
+        try:
+            bg_remover = RMBGBackgroundRemover.from_pretrained(
+                rmbg_src,
+                device="cuda" if torch.cuda.is_available() else "cpu",
+                trust_remote_code=True,
+                **rmbg_opts,
+            )
+            source_img = bg_remover(source_img.convert("RGB")).convert("RGBA")
+        except Exception as exc:
+            raise RuntimeError(
+                f"Не удалось удалить фон через RMBG-2.0 ({reason}): {exc}. "
+                "Укажите путь к RMBG-2.0 в настройках или загрузите PNG с прозрачным фоном (RGBA)."
+            ) from exc
+        finally:
+            if bg_remover is not None:
+                try:
+                    bg_remover.model.to("cpu")
+                except Exception:
+                    pass
+                del bg_remover
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    return source_img.convert("RGBA")
+
+
 def _file_sha256(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as fh:
@@ -1255,8 +1326,11 @@ class WorkerState:
                 timings["rebake_def"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
             else:
-                if not image_path or not Path(image_path).is_file():
-                    raise FileNotFoundError(f"Референсное изображение не найдено: {image_path}")
+                # Prepare & validate RGBA conditioning image BEFORE loading the 25.24 GiB texture DiT
+                source_img = _prepare_tex_source_image(
+                    image_path, params, settings, unload_geo_cb=self.unload_geo,
+                )
+
                 pipe = self.ensure_tex(settings, params)
                 self._restore_tex_base_configs(pipe)
                 pipe.register_to_config(
@@ -1284,22 +1358,6 @@ class WorkerState:
                     stochastic_sampling=bool(params["stochastic_sampling"]),
                 )
 
-                with Image.open(image_path) as src:
-                    source_img = src.copy()
-                if params.get("remove_background") and source_img.mode != "RGBA":
-                    emit({"type": "stage", "stage": "rmbg", "message": "Удаление фона (RMBG-2.0)..."})
-                    from kandinsky3d.background_removal import RMBGBackgroundRemover
-
-                    rmbg_src, rmbg_opts = _resolve_rmbg_source(settings)
-                    bg_remover = RMBGBackgroundRemover.from_pretrained(
-                        rmbg_src, device="cuda" if torch.cuda.is_available() else "cpu",
-                        trust_remote_code=True, **rmbg_opts,
-                    )
-                    source_img = bg_remover(source_img.convert("RGB"))
-                    bg_remover.model.to("cpu")
-                    del bg_remover
-                    if torch.cuda.is_available():
-                        torch.cuda.empty_cache()
                 source_img = pipe._prepare_source_image(source_img, remove_background=False)
 
                 t0 = time.perf_counter()

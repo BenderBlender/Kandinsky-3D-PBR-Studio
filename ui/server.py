@@ -750,6 +750,45 @@ def update_settings(body: dict[str, Any]):
     return {"settings": saved, "models": _check_models_status(saved)}
 
 
+def _inspect_image_alpha(path: str | Path) -> tuple[bool | None, bool | None]:
+    """Return `(has_alpha_channel, has_real_transparency)` for an image file, or `(None, None)`."""
+    p = Path(path) if path else None
+    if not p or not p.is_file():
+        return None, None
+    try:
+        from PIL import Image
+
+        with Image.open(p) as im:
+            has_alpha = im.mode in ("RGBA", "LA") or (im.mode == "P" and "transparency" in im.info)
+            if not has_alpha:
+                return False, False
+            rgba = im.convert("RGBA") if im.mode != "RGBA" else im
+            min_a, _ = rgba.getchannel("A").getextrema()
+            return True, int(min_a) < 250
+    except Exception:
+        return None, None
+
+
+def _job_used_remove_background(job_dir: Path | None, _depth: int = 0) -> bool:
+    if not job_dir or not job_dir.is_dir() or _depth > 4:
+        return False
+    meta_file = job_dir / "metadata.json"
+    if not meta_file.is_file():
+        return False
+    try:
+        meta = lib.load_meta(job_dir)
+    except Exception:
+        return False
+    if bool((meta.get("params") or {}).get("remove_background")):
+        return True
+    parent_jid = str(meta.get("source_job_id") or (meta.get("params") or {}).get("source_job_id") or "").strip()
+    if parent_jid:
+        parent_dir = lib.find_job_dir(parent_jid)
+        if parent_dir and parent_dir != job_dir:
+            return _job_used_remove_background(parent_dir, _depth + 1)
+    return False
+
+
 @app.post("/api/upload")
 async def upload_file(file: UploadFile = File(...)):
     lib.ensure_library_dirs()
@@ -758,11 +797,14 @@ async def upload_file(file: UploadFile = File(...)):
     dst = lib.get_uploads_dir() / uid
     content = await file.read()
     dst.write_bytes(content)
+    has_alpha, has_trans = _inspect_image_alpha(dst) if ext in (".png", ".jpg", ".jpeg", ".webp", ".bmp") else (None, None)
     return {
         "path": str(dst),
         "filename": file.filename,
         "url": f"/api/library/files/uploads/{uid}",
         "size": len(content),
+        "has_alpha": has_alpha,
+        "has_transparency": has_trans,
     }
 
 
@@ -1247,6 +1289,8 @@ def run_geo(body: dict[str, Any]):
             raise HTTPException(400, f"Исходный запуск '{source_job_id}' не найден.")
         if not image_path:
             image_path = _resolve_source_image_from_job(src_dir)
+        if "remove_background" not in raw_body_params and _job_used_remove_background(src_dir):
+            params["remove_background"] = True
 
     if mode != "redecode" and (not image_path or not Path(image_path).is_file()):
         raise HTTPException(400, "Загрузите входное изображение (PNG/JPG) или укажите test_input_slug.")
@@ -1354,6 +1398,13 @@ def run_tex(body: dict[str, Any]):
             mesh_path = _resolve_source_mesh_from_job(source_dir_path, mode=mode)
         if not image_path:
             image_path = _resolve_source_image_from_job(source_dir_path)
+
+    if mode != "rebake_def" and "remove_background" not in raw_body_params and image_path:
+        has_alpha_ch, has_real_trans = _inspect_image_alpha(image_path)
+        if has_alpha_ch is False:
+            params["remove_background"] = True
+        elif source_dir_path and has_real_trans is False and _job_used_remove_background(source_dir_path):
+            params["remove_background"] = True
 
     project = body.get("project") or settings.get("default_project") or "default"
     title = body.get("title") or ""

@@ -447,6 +447,90 @@ class TestApiAndPresets(unittest.TestCase):
             self.assertEqual(str(Path(child_item["mesh_path"]).resolve()), expected_geo_mesh)
             self.assertNotIn("textured_mesh.glb", child_item["mesh_path"])
 
+    def test_upload_alpha_detection_and_rgb_tex_auto_remove_background(self) -> None:
+        buf_rgb = io.BytesIO()
+        Image.new("RGB", (64, 64), (15, 30, 60)).save(buf_rgb, format="PNG")
+        code, up_rgb = _http_multipart_file(
+            f"{self.base_url}/api/upload", "file", "dark_bg.png", buf_rgb.getvalue()
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(up_rgb["has_alpha"])
+        self.assertFalse(up_rgb["has_transparency"])
+
+        buf_tr = io.BytesIO()
+        im_tr = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+        im_tr.putpixel((32, 32), (255, 100, 50, 255))
+        im_tr.save(buf_tr, format="PNG")
+        code, up_tr = _http_multipart_file(
+            f"{self.base_url}/api/upload", "file", "cutout.png", buf_tr.getvalue()
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(up_tr["has_alpha"])
+        self.assertTrue(up_tr["has_transparency"])
+
+        # Run Geo with RGB image + remove_background=True -> Re-decode -> Tex (without passing remove_background)
+        code, geo_sub = _http_json(
+            f"{self.base_url}/api/geo/run",
+            method="POST",
+            payload={
+                "preset": "draft_fast",
+                "image_path": up_rgb["path"],
+                "project": "rgb_tex_proj",
+                "params": {"remove_background": True},
+            },
+        )
+        self.assertEqual(code, 200)
+        geo_id = geo_sub["job_id"]
+        for _ in range(40):
+            c, r = _http_json(f"{self.base_url}/api/library/items/{geo_id}")
+            if c == 200 and r["item"]["status"] in ("done", "error"):
+                break
+            time.sleep(0.1)
+
+        code, redec_sub = _http_json(
+            f"{self.base_url}/api/geo/run",
+            method="POST",
+            payload={
+                "preset": "redecode_for_tex_100k",
+                "source_job_id": geo_id,
+                "project": "rgb_tex_proj",
+                "params": {"mode": "redecode", "source_job_id": geo_id},
+            },
+        )
+        self.assertEqual(code, 200)
+        redec_id = redec_sub["job_id"]
+        redec_item = None
+        for _ in range(40):
+            c, r = _http_json(f"{self.base_url}/api/library/items/{redec_id}")
+            if c == 200 and r["item"]["status"] in ("done", "error"):
+                redec_item = r["item"]
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(redec_item)
+        self.assertTrue(redec_item["params"]["remove_background"])
+
+        code, tex_sub = _http_json(
+            f"{self.base_url}/api/tex/run",
+            method="POST",
+            payload={
+                "preset": "tex_draft_1k",
+                "source_job_id": redec_id,
+                "project": "rgb_tex_proj",
+            },
+        )
+        self.assertEqual(code, 200)
+        tex_id = tex_sub["job_id"]
+        tex_item = None
+        for _ in range(40):
+            c, r = _http_json(f"{self.base_url}/api/library/items/{tex_id}")
+            if c == 200 and r["item"]["status"] in ("done", "error"):
+                tex_item = r["item"]
+                break
+            time.sleep(0.1)
+        self.assertIsNotNone(tex_item)
+        self.assertEqual(tex_item["status"], "done")
+        self.assertTrue(tex_item["params"]["remove_background"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -436,5 +436,77 @@ class TestChallengerEphemeralApiEdgeCases(unittest.TestCase):
             shutil.rmtree(tmp_lib, ignore_errors=True)
 
 
+class TestTexSourceImagePreparation(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = TMP_ROOT / f"test_tex_src_{uuid.uuid4().hex[:8]}"
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_prepare_tex_source_image_auto_rmbg_for_rgb_and_opaque_rgba(self) -> None:
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            import ui.worker as wrk
+        finally:
+            sys.stdout, sys.stderr = orig_out, orig_err
+
+        rgb_p = self.tmp_dir / "rgb_input.png"
+        Image.new("RGB", (32, 32), (20, 40, 80)).save(rgb_p)
+
+        opaque_rgba_p = self.tmp_dir / "opaque_rgba.png"
+        Image.new("RGBA", (32, 32), (20, 40, 80, 255)).save(opaque_rgba_p)
+
+        trans_rgba_p = self.tmp_dir / "trans_rgba.png"
+        im_tr = Image.new("RGBA", (32, 32), (20, 40, 80, 0))
+        im_tr.putpixel((16, 16), (200, 100, 50, 255))
+        im_tr.save(trans_rgba_p)
+
+        calls: list[str] = []
+
+        class _FakeRemover:
+            def __init__(self):
+                self.model = mock.Mock()
+
+            def __call__(self, img: Image.Image) -> Image.Image:
+                calls.append(img.mode)
+                out = img.convert("RGBA")
+                out.putpixel((0, 0), (0, 0, 0, 0))
+                return out
+
+        fake_bg_mod = mock.Mock()
+        fake_bg_mod.RMBGBackgroundRemover.from_pretrained.return_value = _FakeRemover()
+        fake_bg_mod.RMBG_MODEL_ID = "briaai/RMBG-2.0"
+        fake_bg_mod.RMBG_REVISION = "rev"
+        unloaded: list[bool] = []
+
+        with mock.patch.dict(sys.modules, {"kandinsky3d.background_removal": fake_bg_mod}), \
+             mock.patch.object(wrk, "_resolve_rmbg_source", return_value=("mock_rmbg", {"local_files_only": True})):
+            # 1. RGB with remove_background=False MUST still run RMBG instead of failing after 25GB load
+            out1 = wrk._prepare_tex_source_image(
+                rgb_p, {"remove_background": False}, {}, unload_geo_cb=lambda: unloaded.append(True),
+            )
+            self.assertEqual(out1.mode, "RGBA")
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(unloaded), 1)
+
+            # 2. Opaque RGBA with remove_background=True MUST also run RMBG
+            out2 = wrk._prepare_tex_source_image(
+                opaque_rgba_p, {"remove_background": True}, {},
+            )
+            self.assertEqual(out2.mode, "RGBA")
+            self.assertEqual(len(calls), 2)
+
+            # 3. Real transparent RGBA skips RMBG completely
+            out3 = wrk._prepare_tex_source_image(
+                trans_rgba_p, {"remove_background": True}, {},
+            )
+            self.assertEqual(out3.mode, "RGBA")
+            self.assertEqual(len(calls), 2)
+
+        with self.assertRaises(FileNotFoundError):
+            wrk._prepare_tex_source_image(self.tmp_dir / "missing.png", {}, {})
+
+
 if __name__ == "__main__":
     unittest.main()
