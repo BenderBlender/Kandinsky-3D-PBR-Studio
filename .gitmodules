@@ -1,0 +1,3 @@
+[submodule "Kandinsky3D"]
+	path = Kandinsky3D
+	url = https://github.com/ai-forever/Kandinsky3D.git

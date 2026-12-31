@@ -1,0 +1,1395 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Kandinsky3D Studio — 3D Workspace</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232dd4bf'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b0f19'/%3E%3Cpath d='M32 11L51 22v20L32 53 13 42V22z' fill='none' stroke='url(%23g)' stroke-width='4.5'/%3E%3Cpath d='M32 11v21m0 0l19-10M32 32L13 22' stroke='url(%23g)' stroke-width='3' opacity='.65'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/static/style.css?v=3.6" />
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "/static/vendor/three.module.js",
+        "three/addons/": "/static/vendor/addons/"
+      }
+    }
+  </script>
+</head>
+<body class="uimode-simple">
+<div class="app-shell">
+
+  <!-- ==================== SLIM TOPBAR ==================== -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-logo">
+        <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M12 2L20 6.8v10.4L12 22l-8-4.8V6.8L12 2z"/>
+          <path d="M12 22V12m0 0l8-5.2M12 12L4 6.8" opacity=".65"/>
+        </svg>
+      </div>
+      <div class="brand-txt">
+        <h1>Kandinsky3D <span>Studio</span></h1>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" id="mainNav">
+      <button class="nav-tab active" data-workspace="studio">◈ 3D Студия</button>
+      <button class="nav-tab" data-workspace="library">⊞ Галерея базы</button>
+      <button class="nav-tab" data-workspace="system">⚙ Система &amp; Модели</button>
+      <button class="nav-tab" data-workspace="audit">⚡ Аудит &amp; Агенты</button>
+    </nav>
+
+    <div class="telemetry">
+      <div class="tele-pill" title="Видеопамять RTX 4090">
+        <span class="tele-lbl">VRAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="vramBar"></div></div>
+        <span id="vramTxt" class="tele-val">--</span>
+      </div>
+      <div class="tele-pill tele-ram" title="Оперативная память">
+        <span class="tele-lbl">RAM</span>
+        <div class="meter-bar"><div class="meter-fill" id="ramBar"></div></div>
+        <span id="ramTxt" class="tele-val">--</span>
+      </div>
+      <div class="tele-pill" title="Статус GPU-воркера">
+        <span class="status-dot" id="workerDot"></span>
+        <span id="workerTxt" class="tele-val">Idle</span>
+      </div>
+    </div>
+
+    <div class="top-actions">
+      <button class="btn btn-xs btn-ghost" id="btnAgentModal" title="HTTP API и пресеты для AI-агентов">🤖 Agent API</button>
+      <button class="btn btn-xs btn-ghost" id="btnUnload" title="Выгрузить модели из VRAM">Сброс VRAM</button>
+      <button class="btn btn-xs btn-danger" id="btnStop" title="Остановить текущую задачу / воркер">Стоп</button>
+      <button class="btn btn-xs active-pill" id="btnToggleRightRail" title="Показать/скрыть панель «Мои модели»">▤ Модели</button>
+    </div>
+  </header>
+
+  <!-- ==================== 3D STUDIO WORKSPACE (TRIPO 3-ZONE) ==================== -->
+  <div class="studio-layout" id="studioWorkspace">
+
+    <!-- ZONE 1: VERTICAL WORKFLOW RAIL -->
+    <aside class="stage-rail">
+      <div class="rail-top">
+        <button class="rail-btn active" data-stage="create" title="1. Создать 3D по картинке (Image → 3D)">
+          <span class="rail-ico">✦</span>
+          <span class="rail-lbl">Создать</span>
+        </button>
+        <button class="rail-btn" data-stage="refine" title="2. Ретопология и плотность сетки из латентов (~10 сек)">
+          <span class="rail-ico">◇</span>
+          <span class="rail-lbl">Ретопо</span>
+        </button>
+        <button class="rail-btn" data-stage="texture" title="3. PBR-текстурирование и перепекание DEF">
+          <span class="rail-ico">🎨</span>
+          <span class="rail-lbl">Текстура</span>
+        </button>
+        <button class="rail-btn" data-stage="export" title="4. Скачать GLB / OBJ / STL / ZIP и PBR-карты">
+          <span class="rail-ico">⬇</span>
+          <span class="rail-lbl">Экспорт</span>
+        </button>
+      </div>
+
+      <div class="rail-bottom">
+        <button class="rail-btn" id="railBtnBatch" title="Тест-матрица пресетов (Batch Benchmark)">
+          <span class="rail-ico">⊞</span>
+          <span class="rail-lbl">Батч</span>
+        </button>
+        <button class="rail-btn" id="railBtnProToggle" title="Переключить Simple / Pro (все 42 скрытых параметра движка)">
+          <span class="rail-ico">⚙</span>
+          <span class="rail-lbl" id="railProLbl">Pro</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- ZONE 2: CONTEXTUAL LEFT PIPELINE PANEL -->
+    <aside class="left-panel">
+      <div class="panel-header">
+        <div>
+          <div class="panel-eyebrow" id="stageEyebrow">ШАГ 1 · ГЕНЕРАЦИЯ ФОРМЫ</div>
+          <h2 class="panel-title" id="stagePanelTitle">Image → 3D Модель</h2>
+        </div>
+        <div class="segmented-toggle" id="uiModeToggle" title="Simple — только главное; Pro — все 42 настройки движка">
+          <button type="button" class="active" data-uimode="simple">Simple</button>
+          <button type="button" data-uimode="pro">Pro</button>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 1: CREATE (IMAGE -> 3D) ========== -->
+      <div class="left-scroll" id="stage-create">
+        <!-- Reference Image Card -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Входное изображение</span>
+            <button type="button" class="btn-link hidden" id="btnClearGeoImg">Очистить</button>
+          </div>
+          <div class="dropzone" id="geoDropzone">
+            <div class="dropzone-placeholder" id="geoDropHint">
+              <div class="dz-icon">🖼</div>
+              <div class="dz-main">Перетащите референс или нажмите</div>
+              <div class="dz-sub">PNG / JPG / WebP · вставка из буфера <code>Ctrl+V</code></div>
+            </div>
+            <img id="geoImgPreview" class="hidden" alt="preview" />
+            <div class="dropzone-meta hidden" id="geoImgMeta"></div>
+            <input type="file" id="geoFileInput" accept="image/*" class="hidden" />
+          </div>
+
+          <!-- Sample Quick Chips -->
+          <div class="samples-bar">
+            <span class="samples-lbl">Примеры:</span>
+            <div class="sample-chips" id="geoTestStrip"></div>
+          </div>
+
+          <div class="inline-switch-row">
+            <label class="switch-label">
+              <input type="checkbox" id="geo_remove_background" />
+              <span>Удалить фон (RMBG-2.0)</span>
+            </label>
+            <span class="hint">Авто-выкл для RGBA</span>
+          </div>
+        </div>
+
+        <!-- Visual Quality Preset Cards -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Качество и стиль геометрии</span>
+            <span class="hint" id="geoEstBadge">~90с · 18 GB</span>
+          </div>
+          <div class="preset-tile-grid" id="geoQuickPresets"></div>
+
+          <div class="pro-only" style="margin-top:8px">
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Все пресеты (14)</div>
+                <select id="geoPreset"></select>
+              </div>
+              <div class="field">
+                <div class="field-label">Режим пайплайна</div>
+                <select id="geo_mode">
+                  <option value="full">Full (Coarse + Detail)</option>
+                  <option value="coarse_only">Coarse Only (512³)</option>
+                  <option value="detail_from_coarse">Detail из key_pcd</option>
+                  <option value="detail_from_coarse_latents">Re-anchor из coarse_latents</option>
+                  <option value="redecode">Re-decode из detail_latents</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="geoPresetCard" class="preset-summary-line"></div>
+          <div class="field hidden" id="geoSourceJobWrap" style="margin-top:6px">
+            <div class="field-label">Исходный запуск (с латентами)</div>
+            <select id="geo_source_job_id"></select>
+          </div>
+        </div>
+
+        <!-- Project, Name & Seed -->
+        <div class="studio-block">
+          <div class="field-row">
+            <div class="field">
+              <div class="field-label">Папка проекта</div>
+              <input type="text" id="geo_project" value="default" list="projectDatalist" placeholder="my_character" />
+              <datalist id="projectDatalist"></datalist>
+            </div>
+            <div class="field">
+              <div class="field-label">Имя модели</div>
+              <input type="text" id="geo_title" placeholder="Авто по референсу" />
+            </div>
+          </div>
+          <div class="field-row" style="margin-top:6px">
+            <div class="field">
+              <div class="field-label">Seed <button class="btn-icon-inline" type="button" id="geoRandSeed" title="Случайный Seed">🎲</button></div>
+              <input type="number" id="geo_seed" value="42" />
+            </div>
+            <div class="field">
+              <div class="field-label">Полигонов (лимит)</div>
+              <input type="number" id="geo_n_faces" value="600000" step="50000" min="1000" />
+            </div>
+          </div>
+        </div>
+
+        <!-- PRO SETTINGS FOR GEO -->
+        <div class="pro-only pro-stack">
+          <details class="sec">
+            <summary><span>Seeds &amp; DINOv3 Препроцессинг</span><span class="badge badge-muted">PRO</span></summary>
+            <div class="sec-body">
+              <div class="field-row">
+                <div class="field">
+                  <div class="field-label">Anchor Voxel Seed</div>
+                  <input type="number" id="geo_anchor_voxel_seed" value="42" />
+                </div>
+                <div class="field" style="justify-content:flex-end">
+                  <label class="switch-label"><input type="checkbox" id="geo_use_independent_seeds" /> <span>Раздельные Seeds</span></label>
+                </div>
+              </div>
+              <div class="field-row hidden" id="geoIndSeedsWrap">
+                <div class="field"><div class="field-label">Coarse Seed</div><input type="number" id="geo_coarse_seed" value="42" /></div>
+                <div class="field"><div class="field-label">Detail Seed</div><input type="number" id="geo_detail_seed" value="42" /></div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">Canvas Res</div><input type="number" id="geo_canvas_resolution" value="1024" step="64" min="256" max="2048" /></div>
+                <div class="field"><div class="field-label">obj_scale</div><input type="number" id="geo_obj_scale" value="0.975" step="0.01" min="0.3" max="1.0" /></div>
+                <div class="field"><div class="field-label">Recenter</div><label class="switch-label" style="padding-top:6px"><input type="checkbox" id="geo_recenter" checked /> <span>Вкл</span></label></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">Coarse DINO px</div><input type="number" id="geo_coarse_img_res" value="768" step="16" /></div>
+                <div class="field"><div class="field-label">Detail DINO px</div><input type="number" id="geo_detail_img_res" value="1024" step="16" /></div>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_coarse_luma" checked /> <span>Coarse luma (Ч/Б)</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_detail_luma" checked /> <span>Detail luma (Ч/Б)</span></label>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_coarse_mask_image" /> <span>Coarse mask</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_detail_mask_image" checked /> <span>Detail mask</span></label>
+              </div>
+            </div>
+          </details>
+
+          <details class="sec">
+            <summary><span>Coarse &amp; Detail DiT Сэмплинг</span><span class="badge badge-muted">PRO</span></summary>
+            <div class="sec-body">
+              <div class="sub-divider">Этап 1 · Coarse DiT</div>
+              <div class="field-row">
+                <div class="field">
+                  <div class="field-label">Шаги <span class="val-readout" id="val_geo_coarse_steps">50</span></div>
+                  <input type="range" id="geo_coarse_steps" min="5" max="100" value="50" />
+                </div>
+                <div class="field">
+                  <div class="field-label">CFG <span class="val-readout" id="val_geo_coarse_cfg">3.0</span></div>
+                  <input type="range" id="geo_coarse_cfg" min="0" max="10" step="0.1" value="3.0" />
+                </div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">CFG Start</div><input type="number" id="geo_coarse_cfg_start" min="0" max="1" step="0.05" value="0.5" /></div>
+                <div class="field"><div class="field-label">CFG End</div><input type="number" id="geo_coarse_cfg_end" min="0" max="1" step="0.05" value="1.0" /></div>
+                <div class="field"><div class="field-label">Shift</div><input type="number" id="geo_coarse_shift" min="0.1" max="12" step="0.1" value="3.0" /></div>
+              </div>
+              <div class="field-row">
+                <select id="geo_coarse_scheduler">
+                  <option value="euler">Euler (default)</option>
+                  <option value="heun">FlowMatchHeun</option>
+                  <option value="dpmpp_multi">DPM++ Multistep</option>
+                  <option value="dpmpp_single">DPM++ Singlestep</option>
+                  <option value="unipc">UniPC Multistep</option>
+                </select>
+                <label class="switch-label"><input type="checkbox" id="geo_coarse_stochastic" /> <span>Stochastic</span></label>
+              </div>
+
+              <div class="sub-divider">Этап 2 · Detail DiT (32,768 точек)</div>
+              <div class="field-row">
+                <div class="field">
+                  <div class="field-label">Шаги <span class="val-readout" id="val_geo_detail_steps">30</span></div>
+                  <input type="range" id="geo_detail_steps" min="5" max="100" value="30" />
+                </div>
+                <div class="field">
+                  <div class="field-label">CFG <span class="val-readout" id="val_geo_detail_cfg">3.0</span></div>
+                  <input type="range" id="geo_detail_cfg" min="0" max="10" step="0.1" value="3.0" />
+                </div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">CFG Start</div><input type="number" id="geo_detail_cfg_start" min="0" max="1" step="0.05" value="0.5" /></div>
+                <div class="field"><div class="field-label">CFG End</div><input type="number" id="geo_detail_cfg_end" min="0" max="1" step="0.05" value="1.0" /></div>
+                <div class="field"><div class="field-label">Shift</div><input type="number" id="geo_detail_shift" min="0.1" max="12" step="0.1" value="3.0" /></div>
+              </div>
+              <div class="field-row">
+                <select id="geo_detail_scheduler">
+                  <option value="euler">Euler (default)</option>
+                  <option value="heun">FlowMatchHeun</option>
+                  <option value="dpmpp_multi">DPM++ Multistep</option>
+                  <option value="dpmpp_single">DPM++ Singlestep</option>
+                  <option value="unipc">UniPC Multistep</option>
+                </select>
+                <label class="switch-label"><input type="checkbox" id="geo_detail_stochastic" /> <span>Stochastic</span></label>
+              </div>
+            </div>
+          </details>
+
+          <details class="sec">
+            <summary><span>VAE, Sparse FMC &amp; CUDA Ремонт</span><span class="badge badge-muted">PRO</span></summary>
+            <div class="sec-body">
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">detail iso</div><input type="number" id="geo_detail_fmc_iso" value="0.2" step="0.05" min="-2" max="2" /></div>
+                <div class="field"><div class="field-label">coarse iso</div><input type="number" id="geo_coarse_fmc_iso" value="0.0" step="0.05" min="-2" max="2" /></div>
+                <div class="field"><div class="field-label">grid_res</div><input type="number" id="geo_detail_grid_res" value="2048" step="256" min="1024" max="2048" /></div>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_detail_fmc_cell_repair" checked /> <span>fmc_cell_repair</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_detail_fused_lattice_lookup" checked /> <span>fused_lattice</span></label>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_detail_sliding" checked /> <span>detail_sliding</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_fix" checked /> <span>CUDA repair (fix)</span></label>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_multiwave_qem" checked /> <span>multiwave_qem</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_remove_separated_components" checked /> <span>Удалять floaters</span></label>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="geo_return_orig_mesh" /> <span>Сырой FMC</span></label>
+                <label class="switch-label"><input type="checkbox" id="geo_run_intersection_audit" /> <span>Аудит пересечений</span></label>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">detail occ</div><input type="number" id="geo_detail_occ_threshold" value="0.0" step="0.1" /></div>
+                <div class="field"><div class="field-label">coarse occ</div><input type="number" id="geo_coarse_occ_threshold" value="0.0" step="0.1" /></div>
+                <div class="field"><div class="field-label">attn_k</div><input type="number" id="geo_detail_field_attn_k" value="32" min="1" max="32" /></div>
+              </div>
+              <div class="field-label">prune_thresholds [L0, L1, L2]</div>
+              <div class="field-row-3">
+                <input type="number" id="geo_detail_prune_t0" value="0.0" step="0.1" />
+                <input type="number" id="geo_detail_prune_t1" value="0.0" step="0.1" />
+                <input type="number" id="geo_detail_prune_t2" value="0.0" step="0.1" />
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">dilation</div><input type="number" id="geo_detail_up_dilation" value="1" min="0" max="3" /></div>
+                <div class="field"><div class="field-label">det chunks</div><input type="number" id="geo_detail_up_chunks" value="8" min="1" max="32" /></div>
+                <div class="field"><div class="field-label">crs chunks</div><input type="number" id="geo_coarse_up_chunks" value="4" min="1" max="16" /></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">max_points</div><input type="number" id="geo_detail_max_points" value="4194304" step="524288" min="65536" /></div>
+                <div class="field"><div class="field-label">timeout (с)</div><input type="number" id="geo_decode_budget_seconds" value="0" min="0" /></div>
+              </div>
+              <div class="field-label">voxel_limits [L0, L1, L2]</div>
+              <div class="field-row-3">
+                <input type="number" id="geo_detail_voxel_limit_0" value="1200000" step="200000" />
+                <input type="number" id="geo_detail_voxel_limit_1" value="4800000" step="400000" />
+                <input type="number" id="geo_detail_voxel_limit_2" value="19200000" step="1000000" />
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">floater_bbox</div><input type="number" id="geo_floater_bbox_ratio" value="0.25" step="0.05" min="0" max="1" /></div>
+                <div class="field"><div class="field-label">min_face_ratio</div><input type="number" id="geo_min_face_ratio" value="0.005" step="0.001" min="0" max="1" /></div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">n_rays</div><input type="number" id="geo_n_rays" value="4194304" step="262144" min="1024" /></div>
+                <div class="field"><div class="field-label">patch_rays</div><input type="number" id="geo_min_patch_rays" value="256" min="1" /></div>
+                <div class="field"><div class="field-label">bounces</div><input type="number" id="geo_max_bounces" value="1" min="0" max="8" /></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">vote_margin</div><input type="number" id="geo_min_vote_margin" value="32" min="0" /></div>
+                <div class="field"><div class="field-label">ray_seed</div><input type="number" id="geo_ray_seed" value="42" /></div>
+              </div>
+            </div>
+          </details>
+
+          <details class="sec">
+            <summary><span>Форматы экспорта и кэш латентов</span><span class="badge badge-muted">EXPORT</span></summary>
+            <div class="sec-body">
+              <div class="field-row-4">
+                <label class="switch-label"><input type="checkbox" class="geo-fmt" value="glb" checked /> <span>GLB</span></label>
+                <label class="switch-label"><input type="checkbox" class="geo-fmt" value="obj" /> <span>OBJ</span></label>
+                <label class="switch-label"><input type="checkbox" class="geo-fmt" value="ply" /> <span>PLY</span></label>
+                <label class="switch-label"><input type="checkbox" class="geo-fmt" value="stl" /> <span>STL</span></label>
+              </div>
+              <label class="switch-label"><input type="checkbox" id="geo_apply_export_rotation" checked /> <span>Канонический поворот (<code>apply_export_rotation</code>)</span></label>
+              <label class="switch-label"><input type="checkbox" id="geo_save_intermediates" checked /> <span>Сохранять coarse.glb и canvas</span></label>
+              <label class="switch-label"><input type="checkbox" id="geo_save_latents" checked /> <span>Сохранять .pt латенты для Ретопо</span></label>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 2: RETOPO / REFINE FROM LATENTS ========== -->
+      <div class="left-scroll hidden" id="stage-refine">
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Активная модель на сцене</span>
+            <span class="badge badge-ok" id="refineLatentBadge">Latents ✓</span>
+          </div>
+          <div id="refineActiveCard" class="target-model-card"></div>
+        </div>
+
+        <div class="studio-block">
+          <div class="block-head"><span>Режим пересборки</span></div>
+          <div class="mode-cards-2" id="refineModeCards">
+            <button type="button" class="mode-card active" data-refinemode="redecode">
+              <div class="mc-title">⚡ Быстрое Ретопо</div>
+              <div class="mc-sub">~10 сек · без нейросети DiT, новая плотность сетки</div>
+            </button>
+            <button type="button" class="mode-card" data-refinemode="detail_from_coarse_latents">
+              <div class="mc-title">🎯 Re-anchor Detail</div>
+              <div class="mc-sub">~45 сек · новый сэмплинг 32k точек из Coarse</div>
+            </button>
+          </div>
+        </div>
+
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Целевой полигонаж (треугольников)</span>
+          </div>
+          <div class="poly-pill-grid" id="refinePolyPills">
+            <button type="button" class="poly-pill" data-poly="50000"><b>50k</b><span>Игры / LOD</span></button>
+            <button type="button" class="poly-pill active" data-poly="100000"><b>100k ★</b><span>Под PBR UV</span></button>
+            <button type="button" class="poly-pill" data-poly="250000"><b>250k</b><span>Средний</span></button>
+            <button type="button" class="poly-pill" data-poly="600000"><b>600k</b><span>Стандарт</span></button>
+            <button type="button" class="poly-pill" data-poly="1000000"><b>1.0M</b><span>Скульпт</span></button>
+            <button type="button" class="poly-pill" data-poly="raw"><b>Raw 2048³</b><span>Без QEM</span></button>
+          </div>
+          <div class="field" style="margin-top:8px">
+            <div class="field-label">Точное число граней</div>
+            <input type="number" id="refineCustomFaces" value="100000" step="25000" min="2000" />
+          </div>
+        </div>
+
+        <div class="studio-block">
+          <div class="field">
+            <div class="field-label">Острота граней (<code>fmc_iso</code>) <span class="val-readout" id="val_refineIsoSlider">0.20</span></div>
+            <input type="range" id="refineIsoSlider" min="-0.1" max="0.45" step="0.05" value="0.20" />
+            <div class="range-hints"><span>Объёмнее (0.0)</span><span>Чётче фаски (0.2+)</span></div>
+          </div>
+          <div class="inline-switch-row" style="margin-top:6px">
+            <label class="switch-label"><input type="checkbox" id="refineFixMesh" checked /> <span>CUDA ремонт дыр и нормалей</span></label>
+          </div>
+          <div class="inline-switch-row">
+            <label class="switch-label"><input type="checkbox" id="refineAuditIntersections" /> <span>Проверить самопересечения</span></label>
+          </div>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 3: PBR TEXTURE ========== -->
+      <div class="left-scroll hidden" id="stage-texture">
+        <!-- Connected Active Mesh Target -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Целевой 3D-меш</span>
+            <button type="button" class="btn-link" id="btnTexPickMesh">Свой .GLB/.OBJ</button>
+            <input type="file" id="texMeshInput" accept=".glb,.gltf,.obj,.ply" class="hidden" />
+          </div>
+          <div id="texActiveMeshCard" class="target-model-card"></div>
+          <div id="texSceneVsTargetHint" class="scene-vs-target-hint hidden"></div>
+
+          <!-- Smart High-Poly Auto-Retopo Guard -->
+          <div id="texHighPolyGuard" class="smart-guard-box hidden">
+            <label class="switch-label">
+              <input type="checkbox" id="texAutoRetopo100k" checked />
+              <span><b>⚡ Авто-ретопо до 100k (~10с) перед PBR</b></span>
+            </label>
+            <div class="hint" style="margin-top:3px">У выбранной сетки много полигонов — быстрая пересборка в 100k ускорит UV-развёртку <code>xatlas</code> в 5–10 раз.</div>
+          </div>
+
+          <div class="pro-only" style="margin-top:6px">
+            <div class="field">
+              <div class="field-label">Путь к мешу (авто или вручную)</div>
+              <div style="display:flex;gap:5px">
+                <input type="text" id="tex_mesh_path" placeholder="Авто из выбранной модели..." />
+                <button class="btn btn-xs" type="button" id="btnTexUseLastGeoMesh" title="Подставить из активной Geo-модели">↺</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Reference Image for Texturing (Auto-synced!) -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Референс цвета / материала</span>
+            <button type="button" class="btn-link" id="btnTexUseLastGeoImg">Из модели</button>
+          </div>
+          <div class="dropzone dropzone-compact" id="texDropzone">
+            <div class="dropzone-placeholder" id="texDropHint">
+              <div class="dz-main">Авто-референс модели или перетащите свой</div>
+            </div>
+            <img id="texImgPreview" class="hidden" alt="tex ref" />
+            <div class="dropzone-meta hidden" id="texImgMeta"></div>
+            <input type="file" id="texFileInput" accept="image/*" class="hidden" />
+          </div>
+          <div class="inline-switch-row">
+            <label class="switch-label"><input type="checkbox" id="tex_remove_background" /> <span>Удалить фон (RMBG-2.0)</span></label>
+          </div>
+        </div>
+
+        <!-- Texture Workflow Mode + Visual Style Cards -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Режим и пресет PBR</span>
+            <span class="hint" id="texEstBadge">~90с · 10.5 GB</span>
+          </div>
+          <div class="segmented-toggle full-seg" id="texModeSeg">
+            <button type="button" class="active" data-texmode="full">✦ Новый PBR</button>
+            <button type="button" data-texmode="rediffuse_tex" title="Новый Seed/CFG по готовому UV-кэшу">🎲 Re-diffuse</button>
+            <button type="button" data-texmode="rebake_def" title="Мгновенное перепекание 6 ракурсов (~10с)">⚡ Re-bake</button>
+          </div>
+
+          <div class="preset-tile-grid" id="texQuickPresets" style="margin-top:8px"></div>
+
+          <div class="pro-only" style="margin-top:8px">
+            <div class="field-row">
+              <div class="field"><div class="field-label">Все пресеты (8)</div><select id="texPreset"></select></div>
+              <div class="field">
+                <div class="field-label">Режим API</div>
+                <select id="tex_mode">
+                  <option value="full">Full PBR Pipeline</option>
+                  <option value="rediffuse_tex">Re-diffuse (кэш UV)</option>
+                  <option value="rebake_def">Re-bake DEF (~10с)</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div id="texPresetCard" class="preset-summary-line"></div>
+
+          <div class="field hidden" id="texSourceJobWrap" style="margin-top:6px">
+            <div class="field-label">Исходный Tex-запуск (кэш UV / листов)</div>
+            <select id="tex_source_job_id"></select>
+          </div>
+
+          <div class="field-row" style="margin-top:6px">
+            <div class="field">
+              <div class="field-label">Разрешение UV</div>
+              <select id="tex_uv_resolution">
+                <option value="1024">1024 × 1024 (1K)</option>
+                <option value="2048" selected>2048 × 2048 (2K)</option>
+                <option value="4096">4096 × 4096 (4K)</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="field-label">Seed <button class="btn-icon-inline" type="button" id="texRandSeed">🎲</button></div>
+              <input type="number" id="tex_seed" value="42" />
+            </div>
+          </div>
+
+          <div class="pro-only" style="margin-top:6px">
+            <div class="field-row">
+              <div class="field"><div class="field-label">Проект</div><input type="text" id="tex_project" value="default" list="projectDatalist" /></div>
+              <div class="field"><div class="field-label">Название</div><input type="text" id="tex_title" placeholder="Авто" /></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- High-Poly Relief Recovery (Method 1: 4K Normal Map vs Method 2: 1.5M UV Transfer) -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Детализация с High-Poly скульпта</span>
+            <span class="badge badge-info">1.5M → PBR</span>
+          </div>
+          <label class="switch-label" title="Запекает 4K карту нормалей (OpenGL +Y) и тангенсы с High-Poly скульпта в лёгкий ~125k .glb (рекомендуется для игр, WebGL и Blender)">
+            <input type="checkbox" id="tex_bake_normal_from_highpoly" checked />
+            <span><b>Метод 1 · 4K Normal Map</b> <span class="hint">(~11с · игры / WebGL ★)</span></span>
+          </label>
+          <label class="switch-label" title="Бесшовно переносит 4K UV и PBR-карты прямо на оригинальную 1.5M геометрию без упрощения полигонов (для кино и макро-рендера)">
+            <input type="checkbox" id="tex_export_highpoly_pbr" />
+            <span><b>Метод 2 · High-Poly 1.5M PBR</b> <span class="hint">(~8с · честные 1.5M △)</span></span>
+          </label>
+          <button type="button" class="btn btn-sm btn-primary hidden" id="btnEnhanceExistingPbr" style="margin-top:4px">
+            ⚡ Собрать 4K Normal + 1.5M PBR для активной модели
+          </button>
+        </div>
+
+        <!-- PRO SETTINGS FOR TEX -->
+        <div class="pro-only pro-stack">
+          <details class="sec">
+            <summary><span>CogView4 DiT &amp; Тайминги</span><span class="badge badge-muted">PRO</span></summary>
+            <div class="sec-body">
+              <div class="field-row">
+                <div class="field">
+                  <div class="field-label">Шаги <span class="val-readout" id="val_tex_num_inference_steps">20</span></div>
+                  <input type="range" id="tex_num_inference_steps" min="5" max="60" value="20" />
+                </div>
+                <div class="field">
+                  <div class="field-label">Render Res</div>
+                  <select id="tex_render_resolution">
+                    <option value="512" selected>512 × 512</option>
+                    <option value="768">768 × 768</option>
+                    <option value="1024">1024 × 1024</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field">
+                  <div class="field-label">Albedo CFG <span class="val-readout" id="val_tex_guidance_scale">2.5</span></div>
+                  <input type="range" id="tex_guidance_scale" min="1" max="8" step="0.1" value="2.5" />
+                </div>
+                <div class="field">
+                  <div class="field-label">Material CFG <span class="val-readout" id="val_tex_material_guidance_scale">1.5</span></div>
+                  <input type="range" id="tex_material_guidance_scale" min="1" max="8" step="0.1" value="1.5" />
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">Canvas H</div><input type="number" id="tex_canvas_height" value="1536" step="64" /></div>
+                <div class="field"><div class="field-label">Canvas W</div><input type="number" id="tex_canvas_width" value="1024" step="64" /></div>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="tex_align_image_to_mesh" checked /> <span>align_to_mesh</span></label>
+                <label class="switch-label"><input type="checkbox" id="tex_pbr_start" checked /> <span>pbr_start</span></label>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">base_shift</div><input type="number" id="tex_base_shift" value="0.25" step="0.05" /></div>
+                <div class="field"><div class="field-label">max_shift</div><input type="number" id="tex_max_shift" value="0.75" step="0.05" /></div>
+                <div class="field"><div class="field-label">dyn_shift</div><label class="switch-label" style="padding-top:6px"><input type="checkbox" id="tex_use_dynamic_shifting" checked /> <span>Вкл</span></label></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">shift_terminal</div><input type="number" id="tex_tex_shift_terminal" value="0.0" step="0.05" min="0" max="1" /></div>
+                <div class="field">
+                  <div class="field-label">time_shift_type</div>
+                  <select id="tex_tex_time_shift_type">
+                    <option value="linear" selected>linear</option>
+                    <option value="exponential">exponential</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row-3">
+                <label class="switch-label"><input type="checkbox" id="tex_stochastic_sampling" /> <span>stochastic</span></label>
+                <div class="field"><div class="field-label">render t/o</div><input type="number" id="tex_render_timeout_seconds" value="600" /></div>
+                <div class="field"><div class="field-label">xatlas t/o</div><input type="number" id="tex_xatlas_timeout_seconds" value="300" /></div>
+              </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="tex_save_tex_latents" checked /> <span>Кэш UV + passes</span></label>
+                <label class="switch-label"><input type="checkbox" id="tex_save_sheets" checked /> <span>6-view листы</span></label>
+              </div>
+            </div>
+          </details>
+
+          <details class="sec">
+            <summary><span>DEF Проекция (веса 6 камер)</span><span class="badge badge-muted">DEF</span></summary>
+            <div class="sec-body">
+              <div class="field">
+                <div class="field-label">conflict_threshold (RGB порог)</div>
+                <input type="number" id="tex_conflict_threshold" value="0.25" step="0.02" min="0.01" max="2.0" />
+              </div>
+              <div class="field-label">view_weights (Front, Right, Back, Left, Top, Bottom)</div>
+              <div class="field-row-6" id="texViewWeights"></div>
+              <div class="field-label">owner_factors</div>
+              <div class="field-row-6" id="texOwnerFactors"></div>
+              <div class="field-label">cosine_thresholds (°)</div>
+              <div class="field-row-6" id="texCosThresholds"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 4: EXPORT & MAPS ========== -->
+      <div class="left-scroll hidden" id="stage-export">
+        <div class="studio-block">
+          <div class="block-head"><span>Активная 3D-модель</span></div>
+          <div id="exportActiveCard" class="target-model-card"></div>
+        </div>
+
+        <div class="studio-block">
+          <div class="block-head"><span>Скачать 3D-файлы по стадиям</span></div>
+          <div id="exportFilesList" class="export-files-stack"></div>
+        </div>
+
+        <div class="studio-block">
+          <div class="block-head"><span>PBR-карты и рендер-листы</span></div>
+          <div id="exportMapsList" class="export-maps-grid"></div>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 5: BATCH BENCHMARK MATRIX ========== -->
+      <div class="left-scroll hidden" id="stage-batch">
+        <div class="studio-block">
+          <div class="block-head"><span>Тест-матрица пресетов</span></div>
+          <div class="hint" style="margin-bottom:8px">Прогоняет выбранный во вкладке «Создать» референс сразу по нескольким пресетам для честного A/B сравнения на сцене.</div>
+          <div id="batchPresetChecks" class="batch-checks"></div>
+        </div>
+      </div>
+
+      <!-- STICKY ACTION FOOTER -->
+      <div class="left-footer" id="leftFooter">
+        <div class="prog-wrap" id="progWrap">
+          <div class="prog-head">
+            <span id="progStage">Готов к работе</span>
+            <span id="progPct">0%</span>
+          </div>
+          <div class="prog-track"><div class="prog-bar" id="progBar"></div></div>
+        </div>
+        <button class="btn btn-cta btn-block" id="btnRunGeo">✦ Создать 3D-модель</button>
+        <button class="btn btn-cta btn-block hidden" id="btnRunRefine">◇ Пересобрать сетку (~10с)</button>
+        <button class="btn btn-cta btn-block hidden" id="btnRunTex">🎨 Запечь PBR-текстуру</button>
+        <button class="btn btn-cta btn-block hidden" id="btnRunBatch">⊞ Запустить тест-матрицу</button>
+      </div>
+    </aside>
+
+    <!-- ZONE 3: CENTER FULL-HEIGHT 3D VIEWPORT + FLOATING HUDS -->
+    <main class="center-stage">
+      <section class="viewer-wrap">
+
+        <!-- TOP FLOATING HUD BAR -->
+        <div class="viewer-hud-top">
+          <!-- Active Model Pill -->
+          <div class="hud-pill hud-model-pill">
+            <span class="badge badge-info" id="vbarProjectBadge">project</span>
+            <span class="vbar-model-title" id="vbarModelTitle">Загрузка...</span>
+            <select id="vbarVersionSelect" class="hud-select" title="История запусков этой модели">
+              <option value="">— версия —</option>
+            </select>
+            <button class="hud-icon-btn" id="btnOpenActiveInspector" title="Открыть дерево всех версий и параметров">⋯</button>
+          </div>
+
+          <!-- Shader Modes Pill -->
+          <div class="hud-pill">
+            <button class="hud-btn active-pill" data-viewmode="pbr" title="Физический PBR + Тени + GTAO">PBR</button>
+            <button class="hud-btn" data-viewmode="clay" title="Скульптурная глина с мягкими тенями, GTAO и микро-рельефом">Clay</button>
+            <button class="hud-btn" data-viewmode="matcap" title="Студийный MatCap 512px">MatCap</button>
+            <select id="matcapVariant" class="hud-select hidden" title="Стиль MatCap">
+              <option value="studio_grey">Studio Grey</option>
+              <option value="clay">Terracotta</option>
+              <option value="redwax">ZBrush Wax</option>
+              <option value="steel">KeyShot Steel</option>
+              <option value="pearl">Pearl</option>
+            </select>
+            <button class="hud-btn" data-viewmode="wire" title="Сетка топологии поверх студийной глины">Wire</button>
+            <button class="hud-btn" data-viewmode="ao" title="Чистый Ambient Occlusion (GTAO)">AO</button>
+            <button class="hud-btn" data-viewmode="normal" title="Карта нормалей">Normals</button>
+            <button class="hud-btn" data-viewmode="uv" title="Проверка UV-развёртки">UV</button>
+          </div>
+
+          <!-- Camera, Light Studio & Compare Pill -->
+          <div class="hud-pill">
+            <button class="hud-btn" id="btnLookSculptRef" title="Эталонный серый скульпт на светлой циклораме (1 клик)">🗿 Скульпт</button>
+            <span class="hud-sep"></span>
+            <button class="hud-btn" data-cam="portrait" title="Крупный скульптурный портрет (ракурс референса)">Портрет</button>
+            <button class="hud-btn" data-cam="3/4" title="Камера 3/4">3/4</button>
+            <button class="hud-btn" data-cam="front" title="Фронт">Front</button>
+            <button class="hud-btn" data-cam="side" title="Профиль">Side</button>
+            <button class="hud-btn" data-cam="back" title="Сзади">Back</button>
+            <button class="hud-btn" data-cam="top" title="Сверху">Top</button>
+            <span class="hud-sep"></span>
+            <button class="hud-btn" id="btnToggleRotate" title="Вращение подиума (Turntable)">↻</button>
+            <button class="hud-btn" id="btnToggleGrid" title="Показать/скрыть сетку пола">Grid</button>
+            <button class="hud-btn" id="btnLightPopover" title="Открыть вкладку «Свет &amp; Шейдер» в правой панели (без перекрытия 3D-модели)">☀ Свет</button>
+            <span class="hud-sep"></span>
+            <button class="hud-btn" id="btnSplitCompare" title="Сравнить два варианта рядом (A/B)">A/B</button>
+            <select id="vbarCompareBSelect" class="hud-select hidden" title="Модель для окна B">
+              <option value="">Окно B (авто)</option>
+            </select>
+            <button class="hud-btn" id="btnSave3DPreview" title="Сделать текущий ракурс обложкой модели в базе" disabled>📷</button>
+          </div>
+        </div>
+
+        <div class="uv-warning-hud hidden" id="uvWarningHud">⚠ У этой геометрии ещё нет UV-развёртки (запустите PBR Текстуру)</div>
+
+        <!-- 3D CANVASES -->
+        <div class="viewer-grid" id="viewerGrid">
+          <div class="viewer-canvas-box" id="viewerPrimary">
+            <div class="viewer-pane-tag hidden" id="lblPrimary">A</div>
+          </div>
+          <div class="viewer-canvas-box hidden" id="viewerSecondary">
+            <div class="viewer-pane-tag" id="lblSecondary">B · Сравнение</div>
+          </div>
+        </div>
+
+        <!-- EMPTY PLACEHOLDER -->
+        <div class="viewer-empty" id="viewerEmpty">
+          <div class="empty-card">
+            <div class="empty-orb">◈</div>
+            <div class="empty-title">3D-сцена готова</div>
+            <div class="empty-sub">Выберите модель в колонке <b>«Мои модели»</b> справа, загрузите референс слева или перетащите любой <code>.glb / .obj / .ply</code> прямо на сцену</div>
+          </div>
+        </div>
+
+        <!-- BOTTOM FLOATING TRIPO STAGE DOCK -->
+        <div class="viewer-hud-bottom">
+          <div class="viewer-stats" id="viewerStats"></div>
+
+          <div class="stage-pipeline-dock" id="meshSlotSwitch" title="Версии геометрии активной модели">
+            <button class="stage-slot-btn" data-slot="coarse" disabled>
+              <span class="ss-name">Coarse</span>
+              <span class="ss-meta" id="slotMeta_coarse">—</span>
+            </button>
+            <span class="stage-arrow">›</span>
+            <button class="stage-slot-btn active-pill" data-slot="detail" disabled>
+              <span class="ss-name">Detail</span>
+              <span class="ss-meta" id="slotMeta_detail">—</span>
+            </button>
+            <span class="stage-arrow">›</span>
+            <button class="stage-slot-btn" data-slot="redecode" disabled>
+              <span class="ss-name">Ретопо</span>
+              <span class="ss-meta" id="slotMeta_redecode">—</span>
+            </button>
+            <span class="stage-arrow">›</span>
+            <button class="stage-slot-btn" data-slot="textured" disabled>
+              <span class="ss-name">PBR</span>
+              <span class="ss-meta" id="slotMeta_textured">—</span>
+            </button>
+            <button class="stage-slot-btn hidden" data-slot="pbr_normal" id="slotBtn_pbr_normal" title="Метод 1: Оптимизированная сетка + 4K Normal Map с High-Poly скульпта">
+              <span class="ss-name">+4K Norm</span>
+              <span class="ss-meta" id="slotMeta_pbr_normal">—</span>
+            </button>
+            <button class="stage-slot-btn hidden" data-slot="pbr_highpoly" id="slotBtn_pbr_highpoly" title="Метод 2: Честная High-Poly 1.5M геометрия + 4K PBR">
+              <span class="ss-name">PBR 1.5M</span>
+              <span class="ss-meta" id="slotMeta_pbr_highpoly">—</span>
+            </button>
+          </div>
+
+          <div class="hud-pill hud-quick-actions">
+            <button class="hud-cta-btn" id="btnQuickNextStage" title="Перейти к текстурированию этой модели">🎨 Текстурить</button>
+            <a class="hud-btn" id="btnDownloadGlb" download style="text-decoration:none;display:none" title="Скачать активный .GLB">⬇ GLB</a>
+            <button class="hud-btn" id="btnOpenJobFolder" title="Открыть папку ассета в Проводнике">📂</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- COLLAPSIBLE BOTTOM INSPECTOR DRAWER (COLLAPSED BY DEFAULT!) -->
+      <section class="bottom-drawer collapsed" id="bottomDrawer">
+        <div class="drawer-bar">
+          <div class="drawer-tab-list" id="drawerTabs">
+            <button class="drawer-tab active" data-dtab="previews">🖼 2D Карты &amp; Листы</button>
+            <button class="drawer-tab" data-dtab="params">🎛 Параметры запуска</button>
+            <button class="drawer-tab" data-dtab="logs">📟 Консоль GPU</button>
+            <button class="drawer-tab" data-dtab="repro">🐍 Python / CLI</button>
+          </div>
+          <div class="drawer-live-hint" id="drawerLiveLine">Нажмите на вкладку для просмотра UV-карт, параметров или лога</div>
+          <div class="drawer-bar-actions">
+            <button class="btn btn-xs btn-ghost" id="btnRefreshJobs" title="Обновить базу">↻</button>
+            <button class="btn btn-xs btn-ghost" id="btnClearLog" title="Очистить лог">Очистить</button>
+            <button class="btn btn-xs btn-ghost" id="btnToggleDrawer" title="Развернуть / свернуть панель">▴ Инспектор</button>
+          </div>
+        </div>
+        <div class="drawer-body">
+          <div id="dtab-previews" class="preview-grid"></div>
+          <div id="dtab-params" class="hidden"></div>
+          <div id="dtab-logs" class="log-box hidden"></div>
+          <div id="dtab-repro" class="hidden">
+            <div style="margin-bottom:6px;display:flex;justify-content:space-between;align-items:center">
+              <span class="hint">Готовый код для воспроизведения выбранной версии</span>
+              <button class="btn btn-xs" id="btnCopyRepro">Копировать</button>
+            </div>
+            <pre class="code-box" id="reproBox">Выберите модель для просмотра CLI / Python кода.</pre>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- ZONE 4: DOCKED RIGHT INSPECTOR (TAB 1: MY ASSETS | TAB 2: STUDIO LIGHT & SHADERS) -->
+    <aside class="asset-rail" id="rightAssetRail">
+      <div class="right-dock-tabs" id="rightDockTabs">
+        <button type="button" class="rd-tab active" data-righttab="assets">
+          <span>📦 Мои модели</span>
+          <span class="count-pill" id="railCountBadge">0</span>
+        </button>
+        <button type="button" class="rd-tab" data-righttab="lighting">
+          <span>☀ Свет &amp; Шейдер</span>
+        </button>
+      </div>
+
+      <!-- RIGHT TAB 1: ASSETS STREAM -->
+      <div class="right-tab-pane" id="rightPaneAssets">
+        <div class="rail-header">
+          <div class="rail-filters">
+            <select id="railProjectSelect" title="Фильтр по папке проекта">
+              <option value="__all__">Все проекты</option>
+            </select>
+            <input type="text" id="railSearch" placeholder="Поиск..." />
+          </div>
+
+          <div style="display:flex;gap:5px;align-items:center">
+            <div class="segmented-toggle full-seg" id="railModeSeg" style="flex:1">
+              <button type="button" class="active" data-railmode="models">Модели</button>
+              <button type="button" data-railmode="runs">Запуски</button>
+              <button type="button" data-railmode="inputs">Примеры</button>
+            </div>
+            <button class="btn btn-xs btn-ghost" id="btnRailFavOnly" title="Только избранные">☆</button>
+            <button class="btn btn-xs btn-ghost" id="btnExpandFullLibrary" title="Открыть широкую галерею на весь экран">⊞</button>
+          </div>
+        </div>
+
+        <div class="rail-scroll" id="railCardsList"></div>
+      </div>
+
+      <!-- RIGHT TAB 2: DOCKED STUDIO LIGHTING & SHADERS (NEVER OCCLUDES 3D CANVAS!) -->
+      <div class="right-tab-pane hidden" id="rightPaneLighting">
+        <div class="rail-scroll" id="viewerLightPopover">
+          <div class="studio-block">
+            <div class="block-head"><span>Быстрые студийные образы</span></div>
+            <div class="look-preset-pills" id="studioLookPills">
+              <button type="button" class="look-pill" data-look="sculpt_ref">🗿 Серый скульпт</button>
+              <button type="button" class="look-pill active" data-look="tripo_pbr">🎨 Tripo PBR</button>
+              <button type="button" class="look-pill" data-look="warm_sculpt">🏺 Тёплая глина</button>
+              <button type="button" class="look-pill" data-look="cinema_rim">🎬 Кино Rim</button>
+            </div>
+          </div>
+
+          <div class="studio-block">
+            <div class="pop-sec-title">Шейдер глины, Рельеф &amp; GTAO</div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Материал Clay</div>
+                <select id="clayPresetSelect">
+                  <option value="sculpt_grey">Серый скульпт (Реф)</option>
+                  <option value="warm_chavant">Тёплая Chavant</option>
+                  <option value="plaster">Музейный гипс</option>
+                  <option value="dark_graphite">Тёмный графит</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">Оттенок Clay</div>
+                <input type="color" id="clayColorPicker" value="#858585" class="color-input" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Матовость <span class="val-readout" id="val_clayRoughnessSlider">0.72</span></div>
+                <input type="range" id="clayRoughnessSlider" min="0.08" max="1.0" step="0.01" value="0.72" />
+              </div>
+              <div class="field">
+                <div class="field-label">Бархат (Sheen) <span class="val-readout" id="val_claySheenSlider">0.12</span></div>
+                <input type="range" id="claySheenSlider" min="0" max="1.0" step="0.01" value="0.12" />
+              </div>
+            </div>
+            <div class="field">
+              <div class="field-label">Микро-рельеф (Cavity / Шрамы) <span class="val-readout" id="val_cavitySlider">0.35</span></div>
+              <input type="range" id="cavitySlider" min="0" max="1.4" step="0.01" value="0.35" />
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">
+                  <label class="switch-label"><input type="checkbox" id="chkAOEnabled" checked /> <span>GTAO</span></label>
+                  <span class="val-readout" id="val_aoIntensitySlider">0.88</span>
+                </div>
+                <input type="range" id="aoIntensitySlider" min="0" max="1.6" step="0.01" value="0.88" />
+              </div>
+              <div class="field">
+                <div class="field-label">Радиус AO <span class="val-readout" id="val_aoRadiusSlider">0.22</span></div>
+                <input type="range" id="aoRadiusSlider" min="0.06" max="0.65" step="0.01" value="0.22" />
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-block">
+            <div class="pop-sec-title">Освещение (3 источника + Тени 2K)</div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Схема света</div>
+                <select id="lightPreset">
+                  <option value="studio">Студийный софтбокс</option>
+                  <option value="sculpt_ref">Скульптурный (Реф)</option>
+                  <option value="rim">Драматический Rim</option>
+                  <option value="warm">Тёплый портрет</option>
+                  <option value="neutral">Нейтральный купол</option>
+                  <option value="flat">Бестеневой (Albedo)</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">HDRI карта</div>
+                <select id="envMapSelect">
+                  <option value="softbox">Фотобокс</option>
+                  <option value="rim_drama">Кино-контровой</option>
+                  <option value="atelier">Ателье</option>
+                  <option value="neutral">Ровный купол</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Поворот света <span class="val-readout" id="val_lightAzimuthSlider">0°</span></div>
+                <input type="range" id="lightAzimuthSlider" min="0" max="360" step="1" value="0" />
+              </div>
+              <div class="field">
+                <div class="field-label">Высота Key <span class="val-readout" id="val_keyElevationSlider">42°</span></div>
+                <input type="range" id="keyElevationSlider" min="10" max="85" step="1" value="42" />
+              </div>
+            </div>
+            <div class="field-row-3">
+              <div class="field">
+                <div class="field-label">Key <span class="val-readout" id="val_keyIntensitySlider">2.42</span></div>
+                <input type="range" id="keyIntensitySlider" min="0" max="5" step="0.01" value="2.42" />
+              </div>
+              <div class="field">
+                <div class="field-label">Fill <span class="val-readout" id="val_fillIntensitySlider">0.74</span></div>
+                <input type="range" id="fillIntensitySlider" min="0" max="3" step="0.01" value="0.74" />
+              </div>
+              <div class="field">
+                <div class="field-label">Rim <span class="val-readout" id="val_rimIntensitySlider">0.98</span></div>
+                <input type="range" id="rimIntensitySlider" min="0" max="4.5" step="0.01" value="0.98" />
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">
+                  <label class="switch-label"><input type="checkbox" id="chkShadows" checked /> <span>Мягкость теней</span></label>
+                  <span class="val-readout" id="val_shadowSoftnessSlider">4.2</span>
+                </div>
+                <input type="range" id="shadowSoftnessSlider" min="1" max="8" step="0.1" value="4.2" />
+              </div>
+              <div class="field">
+                <div class="field-label">Отражения HDRI <span class="val-readout" id="val_envIntensitySlider">0.85</span></div>
+                <input type="range" id="envIntensitySlider" min="0" max="2.2" step="0.01" value="0.85" />
+              </div>
+            </div>
+          </div>
+
+          <div class="studio-block">
+            <div class="pop-sec-title">Циклорама, Объектив &amp; Тонмаппинг</div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Фон студии</div>
+                <select id="bgPreset">
+                  <option value="charcoal" selected>Графит Marmoset</option>
+                  <option value="cyclorama">Светлая циклорама (Реф)</option>
+                  <option value="tripo">Тёмная Tripo</option>
+                  <option value="warm_gray">Тёплое ателье</option>
+                  <option value="obsidian">Чёрный бархат</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">Тонмаппинг</div>
+                <select id="toneMappingSelect">
+                  <option value="agx" selected>AgX (Blender 4+)</option>
+                  <option value="aces">ACES Filmic</option>
+                  <option value="neutral">Neutral</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Экспозиция <span class="val-readout" id="val_exposureSlider">1.06</span></div>
+                <input type="range" id="exposureSlider" min="0.45" max="2.2" step="0.01" value="1.06" />
+              </div>
+              <div class="field">
+                <div class="field-label">Объектив FOV <span class="val-readout" id="val_fovSlider">28°</span></div>
+                <input type="range" id="fovSlider" min="18" max="55" step="1" value="28" />
+              </div>
+            </div>
+            <div class="inline-switch-row">
+              <label class="switch-label"><input type="checkbox" id="chkDoubleSide" checked /> <span>Двусторонние грани (2-Side)</span></label>
+              <button class="btn btn-xs" id="btnResetCam">Сброс камеры</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ==================== FULL-PAGE GALLERY VIEW ==================== -->
+  <div class="full-workspace lib-layout hidden" id="pane-library">
+    <aside class="lib-sidebar">
+      <div class="lib-side-head">
+        <b>Папки проектов</b>
+        <button class="btn btn-xs" id="btnLibOpenRoot" title="Открыть library/ в Проводнике">📂</button>
+      </div>
+      <div class="lib-side-add">
+        <input type="text" id="libNewProjectName" placeholder="Новый проект..." />
+        <button class="btn btn-sm btn-primary" id="btnLibCreateProject">+</button>
+      </div>
+      <div id="libProjectList" class="lib-proj-list"></div>
+      <div class="lib-side-foot">
+        <div class="hint lib-path-hint" id="libRootPath"></div>
+        <button class="btn btn-sm" id="btnLibReindex" style="width:100%">↻ Переиндексировать</button>
+        <button class="btn btn-sm btn-primary" id="btnLibRenderMissingThumbs" style="width:100%" title="Отрендерить недостающие 3D-превью через Blender CPU (0 VRAM)">Дорендерить 3D-превью</button>
+      </div>
+    </aside>
+
+    <main class="lib-main">
+      <div class="lib-toolbar">
+        <div class="segmented-toggle" id="libViewToggle">
+          <button type="button" class="active" data-libview="models">Единые модели</button>
+          <button type="button" data-libview="flat">Все запуски</button>
+        </div>
+        <input type="text" id="libSearch" placeholder="Поиск по названию, тегам, пресету, ID..." style="max-width:260px" />
+        <select id="libFilterKind" style="width:auto">
+          <option value="">Все типы</option>
+          <option value="geo">Геометрия</option>
+          <option value="tex">PBR Текстуры</option>
+        </select>
+        <select id="libFilterPreset" style="width:auto"><option value="">Все пресеты</option></select>
+        <select id="libSort" style="width:auto">
+          <option value="newest">Сначала новые</option>
+          <option value="oldest">Сначала старые</option>
+          <option value="rating">По рейтингу</option>
+          <option value="faces">По полигонам</option>
+          <option value="duration">По времени</option>
+        </select>
+        <label class="lib-fav-toggle"><input type="checkbox" id="libFavOnly" /> ★ Избранное</label>
+        <span class="hint" id="libCountTxt" style="margin-left:auto">0 моделей</span>
+      </div>
+
+      <section id="libItemsGrid" class="lib-items-grid"></section>
+
+      <details class="sec" id="libTestInputsDetails">
+        <summary><span>Готовые тестовые референсы и Turnaround 2×2 (<code>library/test_inputs/</code>)</span><span class="badge badge-info">3 НАБОРА</span></summary>
+        <div class="sec-body">
+          <div id="libTestInputsGrid" class="test-inputs-grid"></div>
+        </div>
+      </details>
+    </main>
+  </div>
+
+  <!-- ==================== FULL-PAGE SYSTEM & MODELS VIEW ==================== -->
+  <div class="full-workspace hidden" id="pane-system">
+    <div class="full-scroll">
+      <div class="sys-grid">
+        <div class="card">
+          <h3 style="margin:0 0 12px">Runtime, VRAM и CUDA-ядра (RTX 4090)</h3>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">Geo Offload</div>
+                <select id="set_geo_offload">
+                  <option value="staged">staged (CPU → GPU по стадиям, рекомендуемый)</option>
+                  <option value="pinned">pinned (быстрый pinned RAM → GPU)</option>
+                  <option value="model">model (Diffusers offload)</option>
+                  <option value="none">none (всё постоянно в VRAM)</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">Tex Offload (25.24 GiB)</div>
+                <select id="set_tex_offload">
+                  <option value="sequential">sequential (~10.3 GB VRAM, безопасно на 24 GB)</option>
+                  <option value="model">model</option>
+                  <option value="none">none</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">DiT Attention Backend</div>
+                <select id="set_dit_backend">
+                  <option value="default">из kandinsky3d.json (kandi)</option>
+                  <option value="auto">auto</option>
+                  <option value="kandi">kandi (фирменное CUDA-ядро)</option>
+                  <option value="sdpa">sdpa (PyTorch)</option>
+                  <option value="fa2">fa2</option>
+                  <option value="fa3">fa3</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">VAE Attention Backend</div>
+                <select id="set_vae_backend">
+                  <option value="default">из kandinsky3d.json (kandi)</option>
+                  <option value="auto">auto</option>
+                  <option value="kandi">kandi (фирменное CUDA-ядро)</option>
+                  <option value="sdpa">sdpa (PyTorch)</option>
+                  <option value="fa2">fa2</option>
+                  <option value="fa3">fa3</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <div class="field-label">CUDA Allocator</div>
+                <select id="set_allocator">
+                  <option value="backend:cudaMallocAsync">backend:cudaMallocAsync (Windows)</option>
+                  <option value="expandable_segments:True">expandable_segments:True (Linux)</option>
+                  <option value="">PyTorch default</option>
+                </select>
+              </div>
+              <div class="field">
+                <div class="field-label">Точность весов (Geo / Tex)</div>
+                <div class="field-row">
+                  <select id="set_geo_dtype">
+                    <option value="float16">Geo: float16</option>
+                    <option value="bfloat16">Geo: bfloat16</option>
+                    <option value="float32">Geo: float32</option>
+                  </select>
+                  <select id="set_tex_dtype">
+                    <option value="bfloat16">Tex: bfloat16</option>
+                    <option value="float32">Tex: float32</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <label class="switch-label"><input type="checkbox" id="set_fast_fmc_decode" checked /> <span>Быстрый FMC декодер</span></label>
+              <label class="switch-label"><input type="checkbox" id="set_keep_model_warm" checked /> <span>Держать модель тёплой в памяти</span></label>
+            </div>
+            <div class="field-row">
+              <label class="switch-label"><input type="checkbox" id="set_librepair_disable_prebuilt" /> <span>LIBREPAIR_DISABLE_PREBUILT</span></label>
+              <label class="switch-label"><input type="checkbox" id="set_libmesh_ptxas_verbose" /> <span>LIBMESH_PTXAS_VERBOSE</span></label>
+            </div>
+            <div class="field">
+              <div class="field-label">Blender (для 6-view рендера текстур и CPU 3D-миниатюр)</div>
+              <select id="set_blender_path"></select>
+            </div>
+            <div class="field">
+              <div class="field-label">Локальные пути моделей</div>
+              <input type="text" id="set_geo_model" placeholder="Kandinsky3D-geo" />
+              <input type="text" id="set_tex_model" placeholder="Kandinsky3D-tex" style="margin-top:4px" />
+              <input type="text" id="set_dino_model" placeholder="DINOv3 ViT-H+" style="margin-top:4px" />
+              <input type="text" id="set_rmbg_model" placeholder="RMBG-2.0 (опционально)" style="margin-top:4px" />
+            </div>
+            <div class="field">
+              <div class="field-label">Кэш автотюнинга FlexGEMM (опционально)</div>
+              <input type="text" id="set_flex_gemm_autotune_cache" placeholder="Путь к кэшу FlexGEMM" />
+            </div>
+            <label class="switch-label"><input type="checkbox" id="set_local_files_only" /> <span>Строго оффлайн режим (<code>local_files_only</code>)</span></label>
+
+            <div class="sub-box">
+              <div class="field-label" style="margin-bottom:6px">Профиль внимания <code>.venv/kandinsky3d.json</code> (<code>benchmark_attention --set</code>)</div>
+              <div class="field-row-3">
+                <select id="quickSetDit">
+                  <option value="kandi">DiT: kandi</option>
+                  <option value="sdpa">DiT: sdpa</option>
+                  <option value="fa2">DiT: fa2</option>
+                  <option value="auto">DiT: auto</option>
+                </select>
+                <select id="quickSetVae">
+                  <option value="kandi">VAE: kandi</option>
+                  <option value="sdpa">VAE: sdpa</option>
+                  <option value="fa2">VAE: fa2</option>
+                  <option value="auto">VAE: auto</option>
+                </select>
+                <button class="btn btn-sm" id="btnApplyFlashSet">Записать профиль</button>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button class="btn btn-primary" id="btnSaveSettings">Сохранить настройки</button>
+              <button class="btn" id="btnCheckEnv">Проверить окружение</button>
+              <button class="btn" id="btnBenchAttn">Запустить бенчмарк</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 12px">Веса моделей, диски и Hugging Face</h3>
+          <div style="display:flex;flex-direction:column;gap:10px">
+            <div class="field">
+              <div class="field-label">Корневая папка моделей</div>
+              <div style="display:flex;gap:6px">
+                <input type="text" id="set_models_dir" />
+                <button class="btn btn-sm" id="btnSaveModelsDir">Применить</button>
+              </div>
+            </div>
+            <div id="driveBars" style="display:flex;flex-direction:column;gap:5px"></div>
+            <div class="field">
+              <div class="field-label">
+                <span>Hugging Face Token</span>
+                <span id="hfTokenBadge" class="badge badge-err">НЕТ ТОКЕНА</span>
+              </div>
+              <div style="display:flex;gap:6px">
+                <input type="password" id="hfTokenInput" placeholder="hf_..." />
+                <button class="btn btn-sm btn-primary" id="btnHfLogin">Войти</button>
+              </div>
+            </div>
+            <div id="modelsList" style="display:flex;flex-direction:column;gap:8px"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0">Вывод диагностики / бенчмарка / загрузок</h3>
+          <button class="btn btn-xs" id="btnClearSysLog">Очистить</button>
+        </div>
+        <pre class="code-box" id="sysLogBox" style="max-height:260px;overflow:auto">Нажмите «Проверить окружение» или «Запустить бенчмарк» для проверки ядер.</pre>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Текущий <code>.venv/kandinsky3d.json</code></h3>
+        <pre class="code-box" id="k3dJsonBox">{}</pre>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== FULL-PAGE AUDIT & AGENTS VIEW ==================== -->
+  <div class="full-workspace hidden" id="pane-audit">
+    <div class="full-scroll">
+      <div class="sys-grid">
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+            <h3 style="margin:0">Точка входа для AI-агентов (<code>/api/capabilities</code> &amp; <code>/api/presets</code>)</h3>
+            <span class="badge badge-ok">READY</span>
+          </div>
+          <div id="agentCapabilitiesSummary" class="hint" style="margin-bottom:8px">Загрузка...</div>
+          <div id="agentPresetsSummary" class="param-kv-grid"></div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px">
+            <button class="btn btn-sm btn-primary" id="btnLoadAgentsMd">Открыть README_AGENTS.md</button>
+            <button class="btn btn-sm" id="btnCopyAgentCurl">Копировать curl</button>
+            <button class="btn btn-sm" id="btnCopyAgentPy">Копировать Python</button>
+          </div>
+        </div>
+        <div class="card">
+          <h3 style="margin:0 0 8px">Пример автоматизации по HTTP API</h3>
+          <pre class="code-box" id="agentSnippetsBox" style="max-height:235px;overflow:auto"></pre>
+        </div>
+      </div>
+
+      <div class="card hidden" id="agentsMdWrap">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <h3 style="margin:0">README_AGENTS.md</h3>
+          <button class="btn btn-xs" id="btnCloseAgentsMd">Свернуть</button>
+        </div>
+        <pre class="code-box" id="agentsMdBox" style="max-height:380px;overflow:auto"></pre>
+      </div>
+
+      <div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap">
+        <div>
+          <h3 style="margin:0">Реестр возможностей пакета <code>kandinsky3d==0.1.1</code> (42 записи)</h3>
+          <div class="hint" style="margin-top:3px">Все параметры пайплайна, CUDA-ядер, VAE Sparse FMC и DEF-проекции доступны в режиме <b>Pro</b>.</div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="auditStatusFilter" style="width:auto">
+            <option value="">Все статусы</option>
+            <option value="integrated">Интегрировано</option>
+            <option value="runtime_config">Runtime / Env</option>
+            <option value="upstream_artifact">Артефакт репо</option>
+          </select>
+          <input type="text" id="auditSearch" placeholder="Поиск по параметру..." style="max-width:250px" />
+        </div>
+      </div>
+      <div class="card audit-wrap" style="padding:0">
+        <table class="audit-table">
+          <thead>
+            <tr>
+              <th style="width:150px">Категория</th>
+              <th style="width:220px">Параметр</th>
+              <th style="width:110px">Статус</th>
+              <th style="width:200px">Модуль</th>
+              <th style="width:120px">Дефолт</th>
+              <th>Описание и влияние</th>
+            </tr>
+          </thead>
+          <tbody id="auditTbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: EDIT METADATA ==================== -->
+<div class="modal-backdrop hidden" id="libEditModal">
+  <div class="modal-card">
+    <h3 style="margin:0 0 10px">Редактировать карточку / версию</h3>
+    <input type="hidden" id="editJobId" />
+    <div class="field"><div class="field-label">Название</div><input type="text" id="editTitle" /></div>
+    <div class="field" style="margin-top:8px"><div class="field-label">Проект (перенесёт в папку)</div><input type="text" id="editProject" list="projectDatalist" /></div>
+    <div class="field" style="margin-top:8px"><div class="field-label">Теги (через запятую)</div><input type="text" id="editTags" placeholder="orc, armor, pbr" /></div>
+    <div class="field" style="margin-top:8px"><div class="field-label">Заметки</div><textarea id="editNotes" rows="3"></textarea></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:14px">
+      <button class="btn" id="btnEditCancel">Отмена</button>
+      <button class="btn btn-primary" id="btnEditSave">Сохранить</button>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: VERSION TREE & PARAMETER INSPECTOR ==================== -->
+<div class="modal-backdrop hidden" id="modelInspectorModal">
+  <div class="modal-card modal-wide">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0">
+        <span class="badge badge-info" id="inspProject">project</span>
+        <h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" id="inspTitle">История модели</h3>
+        <span class="hint" id="inspMetaSummary"></span>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button class="btn btn-sm btn-primary" id="inspOpenBest3D">Открыть в 3D Студии</button>
+        <button class="btn btn-sm" id="inspCloseBtn">✕</button>
+      </div>
+    </div>
+    <div class="modal-body">
+      <div class="inspector-grid">
+        <div>
+          <div style="font-weight:700;margin-bottom:8px;font-size:12.5px">Версии и стадии модели</div>
+          <div class="version-timeline" id="inspVersionList"></div>
+        </div>
+        <div id="inspVersionDetail" style="display:flex;flex-direction:column;gap:12px;min-width:0"></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ==================== MODAL: AGENT API ==================== -->
+<div class="modal-backdrop hidden" id="agentApiModal">
+  <div class="modal-card modal-wide" style="width:min(860px, 94vw)">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:8px">
+        <span class="badge badge-ok">AGENT API</span>
+        <h3 style="margin:0">HTTP API и выбор пресетов для AI-агентов</h3>
+      </div>
+      <button class="btn btn-sm" id="agentModalClose">✕</button>
+    </div>
+    <div class="modal-body">
+      <div id="agentModalBody"></div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+<script type="module" src="/static/app.js?v=3.6"></script>
+</body>
+</html>

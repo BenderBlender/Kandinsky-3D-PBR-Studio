@@ -1,0 +1,3006 @@
+import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.6';
+
+const $ = (id) => document.getElementById(id);
+
+const GEO_QUICK_TILES = [
+  { key: 'draft_fast', name: '⚡ Черновик', tag: '50k', sub: '~25с · проверка формы' },
+  { key: 'balanced', name: '⚖ Баланс', tag: '150k', sub: '~60с · на каждый день' },
+  { key: 'for_texture_100k', name: '🎨 Под PBR', tag: '100k ★', sub: '~90с · готов для текстуры' },
+  { key: 'hard_surface_armor', name: '🛡 Броня / Тех', tag: '800k', sub: '~115с · острые фаски' },
+  { key: 'hero_sculpt_face', name: '🗿 Скульпт', tag: '1.0M', sub: '~125с · персонажи и лица' },
+  { key: 'ultra_print', name: '🖨 Ультра', tag: '1.5M', sub: '~160с · максимум + аудит' },
+];
+
+const TEX_QUICK_TILES = [
+  { key: 'tex_draft_1k', name: '⚡ Быстрый 1K', tag: '1K', sub: '~45с · тест цветов' },
+  { key: 'tex_balanced_2k', name: '✦ Стандарт 2K', tag: '2K ★', sub: '~90с · баланс качества' },
+  { key: 'tex_hero_2k', name: '👑 Hero 2K', tag: '35 ш.', sub: '~125с · чистые стыки' },
+  { key: 'tex_ultra_4k', name: '💎 Ультра 4K', tag: '4K', sub: '~200с · максимальная чёткость' },
+  { key: 'tex_metal_armor', name: '⚙ Металл', tag: 'Armor', sub: '~110с · броня и оружие' },
+  { key: 'tex_organic_face', name: '🧬 Органика', tag: 'Skin', sub: '~110с · лица и существа' },
+];
+
+const STAGE_META = {
+  create: { eyebrow: 'ШАГ 1 · ГЕНЕРАЦИЯ ФОРМЫ', title: 'Image → 3D Модель', cta: 'btnRunGeo' },
+  refine: { eyebrow: 'ШАГ 2 · РЕТОПОЛОГИЯ ИЗ ЛАТЕНТОВ', title: 'Ретопо & Плотность сетки', cta: 'btnRunRefine' },
+  texture: { eyebrow: 'ШАГ 3 · МАТЕРИАЛЫ И ЦВЕТ', title: 'PBR Текстурирование', cta: 'btnRunTex' },
+  export: { eyebrow: 'ШАГ 4 · ФАЙЛЫ И КАРТЫ', title: 'Экспорт 3D & PBR Карт', cta: null },
+  batch: { eyebrow: 'БЕНЧМАРК ПРЕСЕТОВ', title: 'Тест-матрица качества', cta: 'btnRunBatch' },
+};
+
+const VIEW_NAMES = ['Front', 'Right', 'Back', 'Left', 'Top', 'Bottom'];
+
+const state = {
+  bootstrap: null,
+  capabilities: null,
+  presetsCatalog: null,
+  workspace: 'studio', // 'studio' | 'library' | 'system' | 'audit'
+  stage: 'create', // 'create' | 'refine' | 'texture' | 'export' | 'batch'
+  uiMode: 'simple', // 'simple' | 'pro'
+  refineMode: 'redecode',
+  refineRawFmc: false,
+  geoImagePath: '',
+  geoImageUrl: '',
+  texImagePath: '',
+  texImageUrl: '',
+  texMeshPath: '',
+  texSourceJobId: '',
+  texCustomMeshUploaded: false,
+  texCustomImgUploaded: false,
+  lastSyncedModelKey: '',
+  activeLookKey: 'tripo_pbr',
+  activeCamPreset: '3/4',
+  activeBlobUrl: '',
+  meshLoadSeq: 0,
+  secondaryLoadSeq: 0,
+  bufferedJobEvents: [],
+  chainedNextAction: null, // used for 1-click Auto-100k Retopo -> PBR Texture chain!
+  currentJob: null,
+  currentModel: null,
+  activeSlot: 'detail',
+  activeViewMode: 'pbr',
+  jobs: [],
+  models: [],
+  testInputs: [],
+  projects: [],
+  railMode: 'models', // 'models' | 'runs' | 'inputs'
+  railProject: '__all__',
+  railSearch: '',
+  railFavOnly: false,
+  libProject: '__all__',
+  libViewMode: 'models',
+  libRefreshSeq: 0,
+  compareB: null,
+  viewer: null,
+  splitEnabled: false,
+  drawerExpanded: false,
+  meshSlots: { coarse: null, detail: null, redecode: null, textured: null, pbr_normal: null, pbr_highpoly: null },
+  inspectorModel: null,
+  inspectorJobId: null,
+  lastViewerStats: null,
+};
+
+function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function pluralRu(n, one, two, five) {
+  const abs = Math.abs(Number(n) || 0) % 100;
+  const n1 = abs % 10;
+  if (abs > 10 && abs < 20) return `${n} ${five}`;
+  if (n1 > 1 && n1 < 5) return `${n} ${two}`;
+  if (n1 === 1) return `${n} ${one}`;
+  return `${n} ${five}`;
+}
+
+function fmtFaces(faces) {
+  if (!faces) return '—';
+  if (faces >= 995000) return `${(faces / 1000000).toFixed(1)}M`;
+  return `${Math.round(faces / 1000)}k`;
+}
+
+function shortSampleLabel(title, slug) {
+  const t = String(title || slug || '');
+  if (slug === 'big_ben_soldier' || /big\s*ben/i.test(t)) return 'Big Ben';
+  if (slug === 'motoruota_1931' || /motoruota|моноцикл/i.test(t)) return 'Моноцикл 1931';
+  if (slug === 'space_orc_armored' || /доспех|armor/i.test(t)) return 'Орк в броне';
+  if (slug === 'space_orc_head' || /лицо|head/i.test(t)) return 'Лицо Орка';
+  return t.slice(0, 18);
+}
+
+function toast(msg, kind = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${kind}`;
+  el.textContent = msg;
+  $('toastWrap').appendChild(el);
+  setTimeout(() => el.remove(), 4300);
+}
+
+function appendLog(boxId, text, cls = '') {
+  const box = $(boxId);
+  if (box) {
+    const line = document.createElement('div');
+    if (cls) line.className = cls;
+    line.textContent = text;
+    box.appendChild(line);
+    if (box.childElementCount > 450) box.removeChild(box.firstChild);
+    box.scrollTop = box.scrollHeight;
+  }
+  const live = $('drawerLiveLine');
+  if (live && text) live.textContent = text;
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, opts);
+  const text = await res.text();
+  let data = {};
+  try { data = text ? JSON.parse(text) : {}; } catch { data = { raw: text }; }
+  if (!res.ok) throw new Error(data.detail || data.error || text || `HTTP ${res.status}`);
+  return data;
+}
+
+// ==================== WORKSPACE, STAGE & SIMPLE/PRO NAVIGATION ====================
+function switchWorkspace(ws) {
+  state.workspace = ws;
+  document.querySelectorAll('#mainNav .nav-tab').forEach(b => b.classList.toggle('active', b.dataset.workspace === ws));
+  $('studioWorkspace').classList.toggle('hidden', ws !== 'studio');
+  $('pane-library').classList.toggle('hidden', ws !== 'library');
+  $('pane-system').classList.toggle('hidden', ws !== 'system');
+  $('pane-audit').classList.toggle('hidden', ws !== 'audit');
+  if (ws === 'studio') {
+    requestAnimationFrame(() => state.viewer?.resize());
+  } else if (ws === 'library') {
+    refreshLibrary();
+  } else if (ws === 'audit') {
+    loadAgentInfo();
+  }
+}
+
+function switchStage(stage) {
+  state.stage = stage;
+  if (state.workspace !== 'studio') switchWorkspace('studio');
+
+  document.querySelectorAll('.stage-rail [data-stage]').forEach(b => b.classList.toggle('active', b.dataset.stage === stage));
+  $('railBtnBatch').classList.toggle('active', stage === 'batch');
+
+  ['create', 'refine', 'texture', 'export', 'batch'].forEach(s => {
+    $(`stage-${s}`)?.classList.toggle('hidden', s !== stage);
+  });
+
+  const meta = STAGE_META[stage] || STAGE_META.create;
+  $('stageEyebrow').textContent = meta.eyebrow;
+  $('stagePanelTitle').textContent = meta.title;
+
+  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunBatch'].forEach(id => {
+    $(id)?.classList.toggle('hidden', id !== meta.cta);
+  });
+  $('leftFooter').classList.toggle('hidden', stage === 'export');
+
+  syncContextualStagesWithActiveModel();
+}
+
+function setUiMode(mode) {
+  state.uiMode = mode === 'pro' ? 'pro' : 'simple';
+  document.body.classList.toggle('uimode-simple', state.uiMode === 'simple');
+  document.body.classList.toggle('uimode-pro', state.uiMode === 'pro');
+  document.querySelectorAll('#uiModeToggle [data-uimode]').forEach(b => {
+    b.classList.toggle('active', b.dataset.uimode === state.uiMode);
+  });
+  $('railBtnProToggle').classList.toggle('active', state.uiMode === 'pro');
+  $('railProLbl').textContent = state.uiMode === 'pro' ? 'Pro ✓' : 'Pro';
+}
+
+function setDrawerExpanded(expanded, tabKey = null) {
+  state.drawerExpanded = Boolean(expanded);
+  $('bottomDrawer').classList.toggle('collapsed', !state.drawerExpanded);
+  $('btnToggleDrawer').textContent = state.drawerExpanded ? '▾ Свернуть' : '▴ Инспектор';
+  if (tabKey) {
+    document.querySelectorAll('#drawerTabs .drawer-tab').forEach(b => b.classList.toggle('active', b.dataset.dtab === tabKey));
+    ['previews', 'params', 'logs', 'repro'].forEach(k => $(`dtab-${k}`)?.classList.toggle('hidden', k !== tabKey));
+  }
+  requestAnimationFrame(() => state.viewer?.resize());
+}
+
+// ==================== INIT ====================
+async function init() {
+  state.viewer = new DualModelViewer($('viewerPrimary'), $('viewerSecondary'));
+  buildSixViewInputs('texViewWeights', 'vw', [1, 1, 1, 1, 1, 1], 0.1, 0, 5);
+  buildSixViewInputs('texOwnerFactors', 'of', [1, 1, 1, 1, 0.5, 0.5], 0.1, 0, 5);
+  buildSixViewInputs('texCosThresholds', 'ct', [55, 55, 55, 55, 95, 95], 1, 0, 179);
+
+  const boot = await api('/api/bootstrap');
+  state.bootstrap = boot;
+  state.testInputs = boot.test_inputs || [];
+  state.projects = boot.projects || [];
+  $('libRootPath').textContent = boot.library_root || '';
+
+  fillSelect($('geoPreset'), boot.presets_geo);
+  fillSelect($('texPreset'), boot.presets_tex);
+  fillFilterPresetSelect(boot.presets_geo, boot.presets_tex);
+  buildBatchPresetChecks(boot.presets_geo);
+
+  // Default everyday preset = for_texture_100k or official_standard
+  if (boot.presets_geo.for_texture_100k) $('geoPreset').value = 'for_texture_100k';
+  if (boot.presets_tex.tex_balanced_2k) $('texPreset').value = 'tex_balanced_2k';
+
+  renderQuickPresetTiles();
+  selectGeoPreset($('geoPreset').value, false);
+  selectTexPreset($('texPreset').value, false);
+
+  populateBlenders(boot.blenders, boot.settings.blender_path);
+  applySettingsUI(boot.settings);
+  renderDrives(boot.drives);
+  renderModelsStatus(boot.models);
+  updateHfBadge(boot.hf_token_present);
+  $('k3dJsonBox').textContent = JSON.stringify(boot.kandinsky3d_json || {}, null, 2);
+  renderAuditTable(boot.hidden_audit, '', '');
+  renderGeoTestStrip();
+  renderLibTestInputs();
+  renderProjectsList();
+
+  for (const ev of (boot.recent_logs || [])) handleEvent(ev);
+  bindUI();
+  connectSSE();
+  await Promise.all([refreshJobs(), refreshModelsData(), loadAgentInfo()]);
+  renderRightAssetRail();
+
+  // Auto-collapse right rail on compact viewports (<=1180px) so it never overlaps 3D stage by default
+  if (window.innerWidth <= 1180) {
+    $('studioWorkspace')?.classList.add('right-collapsed');
+    $('btnToggleRightRail')?.classList.remove('active-pill');
+  }
+
+  // Auto-open newest unified model on 3D stage!
+  if (!state.currentJob && state.models.length) {
+    await openUnifiedModel(state.models[0]);
+  } else {
+    syncContextualStagesWithActiveModel();
+  }
+}
+
+// ==================== PRESET TILES & SELECTS ====================
+function fillSelect(sel, map) {
+  sel.innerHTML = '';
+  for (const [k, v] of Object.entries(map || {})) {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = v.label || k;
+    opt.title = v.description || '';
+    sel.appendChild(opt);
+  }
+}
+
+function fillFilterPresetSelect(geoMap, texMap) {
+  const sel = $('libFilterPreset');
+  sel.innerHTML = '<option value="">Все пресеты</option>';
+  for (const [k, v] of Object.entries({ ...(geoMap || {}), ...(texMap || {}) })) {
+    const opt = document.createElement('option');
+    opt.value = k;
+    opt.textContent = v.label || k;
+    sel.appendChild(opt);
+  }
+}
+
+function renderQuickPresetTiles() {
+  const gWrap = $('geoQuickPresets');
+  gWrap.innerHTML = GEO_QUICK_TILES.map(t => `
+    <button type="button" class="preset-tile" data-geotile="${escHtml(t.key)}">
+      <div class="pt-top"><span class="pt-name">${escHtml(t.name)}</span><span class="pt-tag">${escHtml(t.tag)}</span></div>
+      <div class="pt-sub">${escHtml(t.sub)}</div>
+    </button>`).join('');
+  gWrap.querySelectorAll('[data-geotile]').forEach(b => {
+    b.addEventListener('click', () => selectGeoPreset(b.dataset.geotile, true));
+  });
+
+  const tWrap = $('texQuickPresets');
+  tWrap.innerHTML = TEX_QUICK_TILES.map(t => `
+    <button type="button" class="preset-tile" data-textile="${escHtml(t.key)}">
+      <div class="pt-top"><span class="pt-name">${escHtml(t.name)}</span><span class="pt-tag">${escHtml(t.tag)}</span></div>
+      <div class="pt-sub">${escHtml(t.sub)}</div>
+    </button>`).join('');
+  tWrap.querySelectorAll('[data-textile]').forEach(b => {
+    b.addEventListener('click', () => selectTexPreset(b.dataset.textile, true));
+  });
+}
+
+function selectGeoPreset(key, showToast = false) {
+  const preset = state.bootstrap?.presets_geo?.[key];
+  if (!preset) return;
+  $('geoPreset').value = key;
+  document.querySelectorAll('[data-geotile]').forEach(b => b.classList.toggle('active', b.dataset.geotile === key));
+  applyGeoParams({ ...state.bootstrap.defaults_geo, ...preset.params });
+  const est = preset.est_time || preset.estimated_time_rtx4090 || '';
+  const vram = preset.est_vram || (preset.peak_vram_gb ? `~${preset.peak_vram_gb} GB` : '');
+  $('geoEstBadge').textContent = [est, vram].filter(Boolean).join(' · ');
+  $('geoPresetCard').textContent = preset.description || preset.label || '';
+  if (showToast) toast(`Пресет геометрии: ${preset.label}`);
+}
+
+function selectTexPreset(key, showToast = false) {
+  const preset = state.bootstrap?.presets_tex?.[key];
+  if (!preset) return;
+  $('texPreset').value = key;
+  document.querySelectorAll('[data-textile]').forEach(b => b.classList.toggle('active', b.dataset.textile === key));
+  const curMode = $('tex_mode').value;
+  const merged = { ...state.bootstrap.defaults_tex, ...preset.params };
+  // Keep user's selected mode if clicking a style tile while in full/rediffuse
+  if (!['tex_rediffuse', 'tex_rebake_def'].includes(key) && curMode === 'full') {
+    merged.mode = 'full';
+  }
+  applyTexParams(merged);
+  syncTexModeButtons($('tex_mode').value);
+  const est = preset.est_time || preset.estimated_time_rtx4090 || '';
+  const vram = preset.est_vram || (preset.peak_vram_gb ? `~${preset.peak_vram_gb} GB` : '');
+  $('texEstBadge').textContent = [est, vram].filter(Boolean).join(' · ');
+  $('texPresetCard').textContent = preset.description || preset.label || '';
+  if (showToast) toast(`Пресет PBR: ${preset.label}`);
+}
+
+function syncTexModeButtons(mode) {
+  document.querySelectorAll('#texModeSeg [data-texmode]').forEach(b => {
+    b.classList.toggle('active', b.dataset.texmode === mode);
+  });
+}
+
+function buildBatchPresetChecks(geoMap) {
+  const defaultOn = new Set(['draft_fast', 'balanced', 'for_texture_100k', 'hard_surface_armor']);
+  $('batchPresetChecks').innerHTML = Object.entries(geoMap || {}).map(([k, v]) =>
+    `<label title="${escHtml(v.description || '')}"><input type="checkbox" class="batch-preset-cb" value="${escHtml(k)}" ${defaultOn.has(k) ? 'checked' : ''} /> <span>${escHtml(v.tier || 'Geo')}: ${escHtml(v.target_faces || k)}</span></label>`
+  ).join('');
+}
+
+function buildSixViewInputs(containerId, prefix, defaults, step, min, max) {
+  const wrap = $(containerId);
+  wrap.innerHTML = '';
+  VIEW_NAMES.forEach((name, idx) => {
+    const div = document.createElement('div');
+    div.className = 'field';
+    div.innerHTML = `<div class="field-label" style="font-size:10px">${name}</div>
+      <input type="number" id="${prefix}_${idx}" value="${defaults[idx]}" step="${step}" min="${min}" max="${max}" />`;
+    wrap.appendChild(div);
+  });
+}
+
+function populateBlenders(list, current) {
+  const sel = $('set_blender_path');
+  sel.innerHTML = '<option value="">Автопоиск (.local/blender → PATH)</option>';
+  for (const b of list || []) {
+    const opt = document.createElement('option');
+    opt.value = b.path;
+    opt.textContent = `${b.label} — ${b.path}`;
+    sel.appendChild(opt);
+  }
+  sel.value = current || '';
+}
+
+function renderGeoTestStrip() {
+  const wrap = $('geoTestStrip');
+  if (!state.testInputs.length) { wrap.innerHTML = '<span class="hint">—</span>'; return; }
+  wrap.innerHTML = state.testInputs.map(t => {
+    const h = t.hero;
+    if (!h) return '';
+    return `<button type="button" class="sample-chip" data-pick-test="${escHtml(t.slug)}" title="${escHtml(t.title || t.slug)}">
+      <img src="${escHtml(h.url)}" alt="${escHtml(t.slug)}" />
+      <span>${escHtml(shortSampleLabel(t.title, t.slug))}</span>
+    </button>`;
+  }).join('');
+  wrap.querySelectorAll('[data-pick-test]').forEach(el => {
+    el.addEventListener('click', () => loadTestInputIntoGeo(el.dataset.pickTest));
+  });
+}
+
+function loadTestInputIntoGeo(slug) {
+  const t = state.testInputs.find(x => x.slug === slug);
+  if (!t || !t.hero) return;
+  state.geoImagePath = t.hero.path;
+  state.geoImageUrl = t.hero.url;
+  showDropPreview('geoImgPreview', 'geoDropHint', 'geoImgMeta', t.hero.url, t.hero.name, 0);
+  $('btnClearGeoImg').classList.remove('hidden');
+  $('geo_project').value = t.project || t.slug;
+  $('geo_title').value = shortSampleLabel(t.title, t.slug);
+  $('geo_remove_background').checked = !t.hero.name.toLowerCase().includes('rgba');
+  if (t.recommended_presets?.length) {
+    const best = t.recommended_presets[t.recommended_presets.length - 1];
+    if (state.bootstrap?.presets_geo?.[best]) selectGeoPreset(best, false);
+  }
+  switchStage('create');
+  toast(`Выбран пример: ${t.title}`, 'ok');
+}
+
+function renderLibTestInputs() {
+  const wrap = $('libTestInputsGrid');
+  if (!wrap) return;
+  if (!state.testInputs.length) {
+    wrap.innerHTML = '<div class="hint">Нет тестовых референсов.</div>';
+    return;
+  }
+  wrap.innerHTML = state.testInputs.map(t => {
+    const h = t.hero;
+    const tr = t.turnaround;
+    return `<div class="test-asset-card">
+      <img src="${escHtml(h?.url || '')}" alt="${escHtml(t.title)}" onclick="window.open('${escHtml(h?.url || '')}','_blank')" />
+      <div style="display:flex;flex-direction:column;gap:5px;min-width:0">
+        <div style="font-weight:700;font-size:12px">${escHtml(t.title)}</div>
+        <div class="hint">${escHtml(t.description || '')}</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:auto">
+          <button class="btn btn-xs btn-primary" data-use-geo="${escHtml(t.slug)}">✦ В генератор</button>
+          ${tr ? `<a class="btn btn-xs" href="${escHtml(tr.url)}" target="_blank" style="text-decoration:none">2×2 Лист ↗</a>` : ''}
+          ${h ? `<a class="btn btn-xs" href="${escHtml(h.url)}" target="_blank" style="text-decoration:none">RGBA ↗</a>` : ''}
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+  wrap.querySelectorAll('[data-use-geo]').forEach(b => b.addEventListener('click', () => loadTestInputIntoGeo(b.dataset.useGeo)));
+}
+
+// ==================== PARAMS READ / APPLY ====================
+function applyGeoParams(p) {
+  const setVal = (id, val) => {
+    const el = $(id);
+    if (!el || val === undefined) return;
+    if (el.type === 'checkbox') el.checked = !!val;
+    else el.value = val;
+  };
+  for (const k of Object.keys(p || {})) {
+    setVal(`geo_${k}`, p[k]);
+    const ro = $(`val_geo_${k}`);
+    if (ro) ro.textContent = p[k];
+  }
+  document.querySelectorAll('.geo-fmt').forEach(cb => {
+    cb.checked = (p.export_formats || ['glb']).includes(cb.value);
+  });
+  toggleGeoConditionals();
+}
+
+function readGeoParams() {
+  const d = state.bootstrap.defaults_geo;
+  const p = {};
+  for (const k of Object.keys(d)) {
+    const el = $(`geo_${k}`);
+    if (!el) { p[k] = d[k]; continue; }
+    if (el.type === 'checkbox') p[k] = el.checked;
+    else if (typeof d[k] === 'number') p[k] = Number(el.value);
+    else p[k] = el.value;
+  }
+  p.export_formats = Array.from(document.querySelectorAll('.geo-fmt:checked')).map(c => c.value);
+  if (!p.export_formats.length) p.export_formats = ['glb'];
+  return p;
+}
+
+function applyTexParams(p) {
+  const setVal = (id, val) => {
+    const el = $(id);
+    if (!el || val === undefined) return;
+    if (el.type === 'checkbox') el.checked = !!val;
+    else el.value = val;
+  };
+  for (const k of Object.keys(p || {})) {
+    if (['view_weights', 'owner_factors', 'cosine_thresholds'].includes(k)) continue;
+    setVal(`tex_${k}`, p[k]);
+    const ro = $(`val_tex_${k}`);
+    if (ro) ro.textContent = p[k];
+  }
+  if (Array.isArray(p.view_weights)) p.view_weights.forEach((v, i) => { if ($(`vw_${i}`)) $(`vw_${i}`).value = v; });
+  if (Array.isArray(p.owner_factors)) p.owner_factors.forEach((v, i) => { if ($(`of_${i}`)) $(`of_${i}`).value = v; });
+  if (Array.isArray(p.cosine_thresholds)) p.cosine_thresholds.forEach((v, i) => { if ($(`ct_${i}`)) $(`ct_${i}`).value = v; });
+  toggleTexConditionals();
+}
+
+function readTexParams() {
+  const d = state.bootstrap.defaults_tex;
+  const p = {};
+  for (const k of Object.keys(d)) {
+    if (['view_weights', 'owner_factors', 'cosine_thresholds'].includes(k)) continue;
+    const el = $(`tex_${k}`);
+    if (!el) { p[k] = d[k]; continue; }
+    if (el.type === 'checkbox') p[k] = el.checked;
+    else if (typeof d[k] === 'number') p[k] = Number(el.value);
+    else p[k] = el.value;
+  }
+  p.view_weights = [0, 1, 2, 3, 4, 5].map(i => Number($(`vw_${i}`).value));
+  p.owner_factors = [0, 1, 2, 3, 4, 5].map(i => Number($(`of_${i}`).value));
+  p.cosine_thresholds = [0, 1, 2, 3, 4, 5].map(i => Number($(`ct_${i}`).value));
+  return p;
+}
+
+function applySettingsUI(s) {
+  for (const [k, v] of Object.entries(s || {})) {
+    const el = $(`set_${k}`);
+    if (!el) continue;
+    if (el.type === 'checkbox') el.checked = !!v;
+    else el.value = v ?? '';
+  }
+}
+
+function readSettingsUI() {
+  const keys = [
+    'models_dir', 'geo_model', 'tex_model', 'dino_model', 'rmbg_model', 'blender_path',
+    'geo_offload', 'tex_offload', 'dit_backend', 'vae_backend', 'allocator',
+    'fast_fmc_decode', 'geo_dtype', 'tex_dtype',
+    'librepair_disable_prebuilt', 'libmesh_ptxas_verbose',
+    'flex_gemm_autotune_cache', 'keep_model_warm', 'local_files_only',
+  ];
+  const out = {};
+  for (const k of keys) {
+    const el = $(`set_${k}`);
+    if (!el) continue;
+    out[k] = el.type === 'checkbox' ? el.checked : el.value;
+  }
+  return out;
+}
+
+function toggleGeoConditionals() {
+  const m = $('geo_mode').value;
+  $('geoSourceJobWrap').classList.toggle('hidden', !['detail_from_coarse', 'detail_from_coarse_latents', 'redecode'].includes(m));
+  $('geoIndSeedsWrap').classList.toggle('hidden', !$('geo_use_independent_seeds').checked);
+}
+
+function toggleTexConditionals() {
+  const m = $('tex_mode').value;
+  $('texSourceJobWrap').classList.toggle('hidden', !['rediffuse_tex', 'rebake_def'].includes(m));
+}
+
+// ==================== CONTEXTUAL SYNC: ACTIVE MODEL -> RETOPO, TEXTURE & EXPORT ====================
+function findBestLatentJob(model, job, needDetail = true) {
+  const seen = new Set();
+  const candidates = [];
+  for (const v of [...(job ? [job] : []), ...(model?.versions || [])]) {
+    if (!v || seen.has(v.job_id)) continue;
+    seen.add(v.job_id);
+    candidates.push(v);
+  }
+  return candidates.find(v => (needDetail ? v.has_detail_latents : v.has_coarse_latents)) || null;
+}
+
+function findDetailLatentForChosenMesh(chosenMesh, model, job) {
+  if (chosenMesh?.has_detail_latents) {
+    const direct = findJobById(chosenMesh.job_id);
+    if (direct) return direct;
+  }
+  const chosenJob = chosenMesh?.job_id ? findJobById(chosenMesh.job_id) : null;
+  if (chosenJob?.parent_job_id) {
+    const parent = findJobById(chosenJob.parent_job_id);
+    if (parent?.has_detail_latents) return parent;
+  }
+  return findBestLatentJob(model, job, true);
+}
+
+function findBestMeshVersionsForTex(model, job) {
+  const list = [];
+  const seen = new Set();
+  const versions = [...(model?.versions || []), ...(job ? [job] : [])];
+  for (const v of versions) {
+    if (!v || seen.has(v.job_id)) continue;
+    seen.add(v.job_id);
+    if (v.kind === 'geo' && (v.artifacts?.detail_glb || v.artifacts?.coarse_glb)) {
+      const faces = v.mesh_stats?.detail?.faces || v.mesh_stats?.coarse?.faces || 0;
+      list.push({
+        job_id: v.job_id,
+        path: v.artifacts.detail_glb || v.artifacts.coarse_glb,
+        faces,
+        mode: v.mode,
+        preset: v.preset,
+        has_detail_latents: v.has_detail_latents,
+        image_path: v.image_path,
+        input_url: v.urls?.input_image || '',
+      });
+    }
+  }
+  // Smart ranking for PBR UV unwrapping (Astra fix: prefer 100k Retopo / for_texture_100k over 50k draft_fast!)
+  function texMeshRank(c) {
+    const f = c.faces || 999999;
+    const isTexPreset = c.mode === 'redecode' || ['for_texture_100k', 'redecode_for_tex_100k'].includes(c.preset);
+    if (f >= 68000 && f <= 165000 && isTexPreset) return [0, Math.abs(f - 100000)];
+    if (f >= 65000 && f <= 180000) return [1, Math.abs(f - 100000)];
+    if (f > 0 && f < 65000) return [2, Math.abs(100000 - f)];
+    return [3, f];
+  }
+  list.sort((a, b) => {
+    const [ta, da] = texMeshRank(a);
+    const [tb, db] = texMeshRank(b);
+    return ta !== tb ? ta - tb : da - db;
+  });
+  return list;
+}
+
+function syncContextualStagesWithActiveModel() {
+  const job = state.currentJob;
+  const model = state.currentModel || (job ? findModelForJob(job.job_id) : null);
+  const modelKey = model?.model_id || job?.job_id || '';
+
+  // Astra P0 fix: prevent stale mesh/reference carryover when switching between models
+  if (modelKey !== state.lastSyncedModelKey) {
+    state.lastSyncedModelKey = modelKey;
+    if (!state.texCustomMeshUploaded) {
+      state.texMeshPath = '';
+      state.texSourceJobId = '';
+      if ($('tex_mesh_path')) $('tex_mesh_path').value = '';
+    }
+    if (!state.texCustomImgUploaded) {
+      state.texImagePath = '';
+      state.texImageUrl = '';
+      $('texImgPreview')?.classList.add('hidden');
+      $('texImgMeta')?.classList.add('hidden');
+      $('texDropHint')?.classList.remove('hidden');
+    }
+    if ($('tex_source_job_id')) $('tex_source_job_id').value = '';
+  }
+
+  // 1. Sync Refine stage
+  const refCard = $('refineActiveCard');
+  const latJob = findBestLatentJob(model, job, state.refineMode === 'redecode');
+  if (!job && !model) {
+    $('refineLatentBadge').textContent = 'Нет модели';
+    $('refineLatentBadge').className = 'badge badge-muted';
+    refCard.innerHTML = '<div class="hint">Сначала выберите модель справа или создайте новую во вкладке «Создать».</div>';
+  } else {
+    const thumb = model?.thumb_url || job?.urls?.thumb || job?.urls?.input_image || '';
+    const hasLat = Boolean(latJob);
+    $('refineLatentBadge').textContent = hasLat ? 'Латенты готовы ✓' : 'Нет .pt латентов';
+    $('refineLatentBadge').className = `badge ${hasLat ? 'badge-ok' : 'badge-err'}`;
+    const curFaces = job?.mesh_stats?.detail?.faces || job?.mesh_stats?.textured?.faces || job?.mesh_stats?.coarse?.faces || 0;
+    refCard.innerHTML = `
+      ${thumb ? `<img class="tmc-thumb" src="${escHtml(thumb)}" alt="thumb" />` : '<div class="tmc-thumb"></div>'}
+      <div class="tmc-body">
+        <div class="tmc-title">${escHtml(model?.title || job?.title || job?.job_id)}</div>
+        <div class="tmc-meta">📁 ${escHtml(model?.project || job?.project || 'default')} · Сейчас: <b>${fmtFaces(curFaces)} △</b></div>
+        <div class="tmc-meta">${hasLat ? `Источник: <code>${escHtml(latJob.job_id.slice(-10))}</code>` : 'У этой модели не сохранены .pt латенты'}</div>
+      </div>`;
+  }
+
+  // 2. Sync Texture stage (unless user manually uploaded an external custom mesh)
+  const texCard = $('texActiveMeshCard');
+  const meshChoices = findBestMeshVersionsForTex(model, job);
+  const latestTexJob = (model?.versions || []).find(v => v.kind === 'tex' && (v.has_tex_cache || v.has_sheets))
+    || (job?.kind === 'tex' ? job : null);
+
+  if (!state.texCustomMeshUploaded) {
+    if (meshChoices.length) {
+      const chosen = meshChoices.find(c => c.job_id === state.texSourceJobId) || meshChoices[0];
+      state.texMeshPath = chosen.path;
+      state.texSourceJobId = chosen.job_id;
+      $('tex_mesh_path').value = chosen.path;
+      $('tex_project').value = model?.project || job?.project || 'default';
+
+      const thumb = model?.thumb_url || job?.urls?.thumb || chosen.input_url || '';
+      const selectHtml = meshChoices.length > 1 ? `
+        <select id="texTargetVersionSelect" class="tmc-mesh-select">
+          ${meshChoices.map(c => `<option value="${escHtml(c.job_id)}" ${c.job_id === chosen.job_id ? 'selected' : ''}>${c.mode === 'redecode' ? 'Ретопо' : 'Detail'} · ${fmtFaces(c.faces)} △ (${escHtml(c.preset || c.mode)})</option>`).join('')}
+        </select>` : `<div class="tmc-meta">Сетка: <b>${fmtFaces(chosen.faces)} △</b> (${escHtml(chosen.preset || chosen.mode)})</div>`;
+
+      texCard.innerHTML = `
+        ${thumb ? `<img class="tmc-thumb" src="${escHtml(thumb)}" alt="mesh" />` : '<div class="tmc-thumb"></div>'}
+        <div class="tmc-body">
+          <div class="tmc-title">${escHtml(model?.title || job?.title || chosen.job_id)}</div>
+          ${selectHtml}
+        </div>`;
+
+      $('texTargetVersionSelect')?.addEventListener('change', (e) => {
+        const picked = meshChoices.find(c => c.job_id === e.target.value);
+        if (picked) {
+          state.texSourceJobId = picked.job_id;
+          state.texMeshPath = picked.path;
+          $('tex_mesh_path').value = picked.path;
+          updateHighPolyGuard(picked, model, job);
+          updateSceneVsTargetHint(picked, job);
+        }
+      });
+
+      updateHighPolyGuard(chosen, model, job);
+      updateSceneVsTargetHint(chosen, job);
+
+      // Auto-populate reference image from model if user hasn't manually overridden it
+      if (!state.texCustomImgUploaded) {
+        const refJob = (model?.versions || []).find(v => v.image_path && v.urls?.input_image) || job;
+        const imgPath = chosen.image_path || refJob?.image_path || '';
+        const imgUrl = chosen.input_url || refJob?.urls?.input_image || '';
+        if (imgPath && imgUrl) {
+          state.texImagePath = imgPath;
+          state.texImageUrl = imgUrl;
+          showDropPreview('texImgPreview', 'texDropHint', 'texImgMeta', imgUrl, 'Авто-референс модели', 0);
+        }
+      }
+    } else if (!state.texMeshPath) {
+      texCard.innerHTML = '<div class="hint">Выберите 3D-модель справа или загрузите свой <code>.glb / .obj</code>.</div>';
+      $('texHighPolyGuard').classList.add('hidden');
+      $('texSceneVsTargetHint')?.classList.add('hidden');
+    }
+  } else {
+    $('texSceneVsTargetHint')?.classList.add('hidden');
+  }
+
+  if (latestTexJob && $('tex_source_job_id')) {
+    $('tex_source_job_id').value = latestTexJob.job_id;
+  }
+
+  // Show 1-click "Enhance Existing PBR with 4K Normal + 1.5M UV" button when model has both PBR & High-Poly (>180k)
+  const enhBtn = $('btnEnhanceExistingPbr');
+  if (enhBtn) {
+    const texJobForEnh = state.meshSlots.textured?.job || (job?.kind === 'tex' ? job : null);
+    const hasHighPoly = (model?.versions || []).some(v => v.kind === 'geo' && (v.mesh_stats?.detail?.faces || 0) > 180000);
+    const canEnhance = Boolean(texJobForEnh && hasHighPoly);
+    enhBtn.classList.toggle('hidden', !canEnhance);
+    if (canEnhance) {
+      const hasBoth = Boolean(texJobForEnh.urls?.textured_normal_glb && texJobForEnh.urls?.highpoly_textured_glb);
+      enhBtn.textContent = hasBoth
+        ? '↻ Пересобрать 4K Normal + 1.5M PBR'
+        : '⚡ Собрать 4K Normal + 1.5M PBR (~18с)';
+      enhBtn.dataset.texJobId = texJobForEnh.job_id;
+    }
+  }
+
+  // 3. Sync Export stage
+  renderExportStage(model, job);
+
+  // 4. Sync Quick Next Stage CTA in bottom HUD
+  const quickBtn = $('btnQuickNextStage');
+  if (quickBtn) {
+    if (!state.meshSlots.textured && (state.meshSlots.redecode || state.meshSlots.detail)) {
+      quickBtn.textContent = '🎨 Затекстурить';
+      quickBtn.onclick = () => switchStage('texture');
+      quickBtn.classList.remove('hidden');
+    } else if (state.meshSlots.textured) {
+      quickBtn.textContent = '⬇ Экспорт & Карты';
+      quickBtn.onclick = () => switchStage('export');
+      quickBtn.classList.remove('hidden');
+    } else {
+      quickBtn.classList.add('hidden');
+    }
+  }
+}
+
+function updateHighPolyGuard(chosenMesh, model, job) {
+  const highPoly = (chosenMesh?.faces || 0) > 180000;
+  const latJob = findDetailLatentForChosenMesh(chosenMesh, model, job);
+  const showGuard = highPoly && Boolean(latJob) && $('tex_mode').value === 'full';
+  $('texHighPolyGuard').classList.toggle('hidden', !showGuard);
+}
+
+function updateSceneVsTargetHint(chosenMesh, currentJob) {
+  const box = $('texSceneVsTargetHint');
+  if (!box) return;
+  const activeSlotObj = state.meshSlots?.[state.activeSlot];
+  const sceneJobId = activeSlotObj?.job?.job_id || currentJob?.job_id || '';
+  const sameJob = Boolean(chosenMesh && sceneJobId && chosenMesh.job_id === sceneJobId);
+  const sameStage = state.activeSlot !== 'coarse' && state.activeSlot !== 'textured';
+  if (!chosenMesh || !sceneJobId || (sameJob && sameStage)) {
+    box.classList.add('hidden');
+    return;
+  }
+  const sceneFaces = activeSlotObj?.stats?.faces
+    || state.lastViewerStats?.faces
+    || currentJob?.mesh_stats?.textured?.faces
+    || currentJob?.mesh_stats?.detail?.faces
+    || currentJob?.mesh_stats?.coarse?.faces
+    || 0;
+  box.innerHTML = `
+    <span>На сцене: <b>${fmtFaces(sceneFaces)} △</b> · Для PBR: <b>${fmtFaces(chosenMesh.faces)} △</b></span>
+    <button type="button" class="btn-link" id="btnShowTargetTexMesh">Показать сетку ↗</button>`;
+  box.classList.remove('hidden');
+  $('btnShowTargetTexMesh')?.addEventListener('click', () => {
+    const j = findJobById(chosenMesh.job_id);
+    if (j) openJob(j, state.currentModel);
+  });
+}
+
+function renderExportStage(model, job) {
+  const card = $('exportActiveCard');
+  const filesWrap = $('exportFilesList');
+  const mapsWrap = $('exportMapsList');
+  if (!job && !model) {
+    card.innerHTML = '<div class="hint">Нет выбранной модели.</div>';
+    filesWrap.innerHTML = '<div class="hint">—</div>';
+    mapsWrap.innerHTML = '<div class="hint">—</div>';
+    return;
+  }
+
+  const thumb = model?.thumb_url || job?.urls?.thumb || '';
+  card.innerHTML = `
+    ${thumb ? `<img class="tmc-thumb" src="${escHtml(thumb)}" alt="thumb" />` : '<div class="tmc-thumb"></div>'}
+    <div class="tmc-body">
+      <div class="tmc-title">${escHtml(model?.title || job?.title || job?.job_id)}</div>
+      <div class="tmc-meta">📁 ${escHtml(model?.project || job?.project || 'default')} · ${pluralRu(model?.version_count || (model?.versions || [1]).length, 'версия', 'версии', 'версий')}</div>
+    </div>`;
+
+  const rows = [];
+  const slots = state.meshSlots;
+  if (slots.pbr_normal?.url) {
+    rows.push({ name: '★ Метод 1 · 4K PBR + 4K Normal Map (.GLB)', sub: `${fmtFaces(slots.pbr_normal.stats?.faces)} △ · Рекомендуется (игры / WebGL / Blender)`, url: slots.pbr_normal.url, dl: true });
+  }
+  if (slots.pbr_highpoly?.url) {
+    rows.push({ name: '💎 Метод 2 · High-Poly 1.5M + 4K PBR (.GLB)', sub: `${fmtFaces(slots.pbr_highpoly.stats?.faces)} △ · Полная геометрия скульпта (кино / макро)`, url: slots.pbr_highpoly.url, dl: true });
+  }
+  if (slots.textured?.url) {
+    rows.push({ name: '🎨 Базовая PBR Модель без Normal Map (.GLB)', sub: `${fmtFaces(slots.textured.stats?.faces)} △ · Стандартный glTF 2.0 PBR`, url: slots.textured.url, dl: true });
+  }
+  if (slots.redecode?.url) {
+    rows.push({ name: '◇ Ретопо сетка (.GLB)', sub: `${fmtFaces(slots.redecode.stats?.faces)} △ · Чистый манифолд`, url: slots.redecode.url, dl: true });
+  }
+  if (slots.detail?.url) {
+    rows.push({ name: '🗿 High-Poly Detail (.GLB)', sub: `${fmtFaces(slots.detail.stats?.faces)} △ · Полная детализация`, url: slots.detail.url, dl: true });
+  }
+  if (slots.coarse?.url) {
+    rows.push({ name: '⬡ Базовый Coarse (.GLB)', sub: `${fmtFaces(slots.coarse.stats?.faces)} △ · Прокси 512³`, url: slots.coarse.url, dl: true });
+  }
+  // Extra formats (.obj, .ply, .stl) on currentJob
+  for (const fmt of ['obj', 'ply', 'stl']) {
+    const u = job?.urls?.[`detail_${fmt}`];
+    if (u) rows.push({ name: `📐 Detail геометрия (.${fmt.toUpperCase()})`, sub: job.job_id, url: u, dl: true });
+  }
+  if (job?.job_id) {
+    rows.push({ name: '📦 Полный архив активной версии (.ZIP)', sub: `${job.job_id} (меш + карты + metadata.json)`, url: `/api/library/items/${encodeURIComponent(job.job_id)}/zip`, dl: false });
+  }
+
+  filesWrap.innerHTML = rows.map(r => `
+    <a class="export-file-row" href="${escHtml(r.url)}" ${r.dl ? 'download' : ''}>
+      <div class="ef-left">
+        <span class="ef-name">${escHtml(r.name)}</span>
+        <span class="ef-sub">${escHtml(r.sub)}</span>
+      </div>
+      <span class="badge badge-info">Скачать</span>
+    </a>`).join('') + `
+    <button type="button" class="btn btn-sm" id="btnExportOpenFolder" style="margin-top:4px">📂 Открыть папку модели в Проводнике</button>`;
+
+  $('btnExportOpenFolder')?.addEventListener('click', () => {
+    const p = job?.folder_path || '';
+    api('/api/open_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) });
+  });
+
+  // Collect PBR maps from textured slot job or current job
+  const texJob = slots.textured?.job || (job?.kind === 'tex' ? job : null);
+  const tu = texJob?.urls || job?.urls || {};
+  const mapPairs = [
+    ['2×3 Сравнение методов', tu.macro_comparison_sheet],
+    ['4K Tangent Normal Map', tu.baked_normal],
+    ['UV Albedo (BaseColor)', tu.baked_albedo],
+    ['UV Metallic-Roughness', tu.baked_mr],
+    ['Roughness Map', tu.baked_roughness],
+    ['Metallic Map', tu.baked_metallic],
+    ['6-View Albedo Sheet', tu.albedo_sheet],
+    ['6-View Material Sheet', tu.material_sheet],
+    ['4-View PBR Render', tu.pbr_sheet],
+    ['4-View Clay Render', job?.urls?.clay_sheet || slots.detail?.job?.urls?.clay_sheet],
+  ].filter(([, url]) => Boolean(url));
+
+  mapsWrap.innerHTML = mapPairs.length
+    ? mapPairs.map(([lbl, url]) => `
+      <a class="export-map-card" href="${escHtml(url)}" target="_blank" title="Открыть / сохранить ${escHtml(lbl)}">
+        <img src="${escHtml(url)}" alt="${escHtml(lbl)}" />
+        <span>${escHtml(lbl)}</span>
+      </a>`).join('')
+    : '<div class="hint" style="grid-column:1/-1">Запустите PBR-текстурирование, чтобы получить UV-карты Albedo, Roughness и Metallic.</div>';
+}
+
+// ==================== RIGHT PERSISTENT "MY ASSETS" RAIL ====================
+function renderRightAssetRail() {
+  const projSel = $('railProjectSelect');
+  const prevProj = state.railProject;
+  projSel.innerHTML = '<option value="__all__">Все проекты</option>' +
+    state.projects.filter(p => p.count > 0 || p.slug !== 'default').map(p =>
+      `<option value="${escHtml(p.slug)}">${escHtml(p.slug)} (${p.count})</option>`
+    ).join('');
+  if ([...projSel.options].some(o => o.value === prevProj)) projSel.value = prevProj;
+
+  const wrap = $('railCardsList');
+  const q = (state.railSearch || '').trim().toLowerCase();
+
+  if (state.railMode === 'inputs') {
+    $('railCountBadge').textContent = String(state.testInputs.length);
+    wrap.innerHTML = state.testInputs.map(t => `
+      <div class="rail-card" data-rail-test="${escHtml(t.slug)}">
+        <div class="rc-media">
+          <img src="${escHtml(t.hero?.url || '')}" alt="${escHtml(t.title)}" />
+          <span class="rc-badge">RGBA Референс</span>
+        </div>
+        <div class="rc-body">
+          <div class="rc-title">${escHtml(t.title)}</div>
+          <div class="rc-sub"><span>Готовый тестовый вход</span><span style="color:var(--accent)">✦ Создать →</span></div>
+        </div>
+      </div>`).join('');
+    wrap.querySelectorAll('[data-rail-test]').forEach(el => {
+      el.addEventListener('click', () => loadTestInputIntoGeo(el.dataset.railTest));
+    });
+    return;
+  }
+
+  if (state.railMode === 'runs') {
+    const runs = state.jobs.filter(j => {
+      if (state.railProject !== '__all__' && j.project !== state.railProject) return false;
+      if (state.railFavOnly && !j.favorite) return false;
+      if (q && !`${j.title} ${j.project} ${j.preset} ${j.job_id}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    $('railCountBadge').textContent = String(runs.length);
+    wrap.innerHTML = runs.length ? runs.map(j => {
+      const thumb = j.urls?.thumb || j.urls?.canvas_preview || j.urls?.input_image || '';
+      const ms = j.mesh_stats?.textured || j.mesh_stats?.detail || j.mesh_stats?.coarse || {};
+      const isAct = state.currentJob?.job_id === j.job_id;
+      return `<div class="rail-card ${isAct ? 'active' : ''}" data-rail-job="${escHtml(j.job_id)}">
+        <div class="rc-media">
+          ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(j.title)}" />` : ''}
+          <span class="rc-badge">${j.kind === 'tex' ? 'PBR' : 'GEO'} · ${escHtml(j.preset || j.mode)}</span>
+          <div class="rc-actions-overlay">
+            <button type="button" class="rc-icon-btn" data-rail-job-ab="${escHtml(j.job_id)}" title="Сравнить в окне B">A/B</button>
+          </div>
+        </div>
+        <div class="rc-body">
+          <div class="rc-title">${escHtml(j.title || j.job_id)}</div>
+          <div class="rc-sub"><span>📁 ${escHtml(j.project)}</span><span>${fmtFaces(ms.faces)} △${j.timings?.total ? ` · ${Math.round(j.timings.total)}с` : ''}</span></div>
+        </div>
+      </div>`;
+    }).join('') : '<div class="hint" style="text-align:center;padding:24px 8px">Запуски не найдены</div>';
+
+    wrap.querySelectorAll('[data-rail-job]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-rail-job-ab]')) return;
+        const j = findJobById(el.dataset.railJob);
+        if (j) openJob(j, findModelForJob(j.job_id));
+      });
+    });
+    wrap.querySelectorAll('[data-rail-job-ab]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const j = findJobById(btn.dataset.railJobAb);
+        const url = j?.urls?.textured_glb || j?.urls?.detail_glb || j?.urls?.coarse_glb;
+        if (!url) return toast('У запуска нет GLB', 'err');
+        state.compareB = { url, label: j.title || j.job_id };
+        if (!state.splitEnabled) await toggleSplitCompare();
+        else await loadSecondaryComparison();
+        toast(`Окно B: ${state.compareB.label}`, 'ok');
+      });
+    });
+    return;
+  }
+
+  // Default: Unified Models stream!
+  const models = state.models.filter(m => {
+    if (state.railProject !== '__all__' && m.project !== state.railProject) return false;
+    if (state.railFavOnly && !m.favorite) return false;
+    if (q) {
+      const hay = `${m.title} ${m.project} ${(m.tags || []).join(' ')} ${(m.versions || []).map(v => `${v.preset} ${v.title}`).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  $('railCountBadge').textContent = String(models.length);
+  if (!models.length) {
+    wrap.innerHTML = '<div class="hint" style="text-align:center;padding:28px 10px">Моделей пока нет — выберите пример слева и нажмите «Создать 3D-модель»!</div>';
+    return;
+  }
+
+  wrap.innerHTML = models.map(m => {
+    const isAct = state.currentModel?.model_id === m.model_id;
+    const slots = m.slots || {};
+    const chips = [
+      ['detail', 'Detail'],
+      ['redecode', 'Ретопо'],
+      ['textured', 'PBR'],
+    ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
+      const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
+      return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-rail-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
+    }).join('');
+    const vCount = m.version_count || (m.versions || []).length;
+
+    return `<div class="rail-card ${isAct ? 'active' : ''}" data-rail-model="${escHtml(m.model_id)}">
+      <div class="rc-media">
+        ${m.thumb_url ? `<img src="${escHtml(m.thumb_url)}" alt="${escHtml(m.title)}" />` : '<span class="hint">3D</span>'}
+        <span class="rc-badge">${escHtml(thumbBadgeLabel(m.thumb_source))}</span>
+        <div class="rc-actions-overlay">
+          <button type="button" class="rc-icon-btn" data-rail-ab="${escHtml(m.model_id)}" title="Сравнить A/B">A/B</button>
+          <button type="button" class="rc-icon-btn" data-rail-insp="${escHtml(m.model_id)}" title="Все версии и параметры">⋯</button>
+          <button type="button" class="rc-icon-btn ${m.favorite ? 'fav-on' : ''}" data-rail-fav="${escHtml(m.model_id)}:${m.favorite ? 0 : 1}" title="В избранное">${m.favorite ? '★' : '☆'}</button>
+        </div>
+      </div>
+      <div class="rc-body">
+        <div class="rc-title" title="${escHtml(m.title)}">${escHtml(m.title)}</div>
+        <div class="rc-sub">
+          <span>📁 ${escHtml(m.project)}</span>
+          <span>${pluralRu(vCount, 'версия', 'версии', 'версий')} · ${m.total_size_mb || 0} MB</span>
+        </div>
+        <div class="rc-slots">${chips}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  wrap.querySelectorAll('[data-rail-model]').forEach(card => {
+    card.addEventListener('click', async (e) => {
+      if (e.target.closest('button')) return;
+      const m = state.models.find(x => x.model_id === card.dataset.railModel);
+      if (m) await openUnifiedModel(m);
+    });
+  });
+  wrap.querySelectorAll('[data-rail-slot]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const [mid, slot] = btn.dataset.railSlot.split(':');
+      const m = state.models.find(x => x.model_id === mid);
+      if (m) await openUnifiedModel(m, slot);
+    });
+  });
+  wrap.querySelectorAll('[data-rail-ab]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const m = state.models.find(x => x.model_id === btn.dataset.railAb);
+      if (!m) return;
+      const cov = (m.versions || []).find(v => v.job_id === m.cover_job_id) || m.versions?.[0];
+      const url = cov?.urls?.textured_glb || cov?.urls?.detail_glb || cov?.urls?.coarse_glb;
+      if (!url) return;
+      state.compareB = { url, label: m.title };
+      if (!state.splitEnabled) await toggleSplitCompare();
+      else await loadSecondaryComparison();
+      toast(`Окно B: ${m.title}`, 'ok');
+    });
+  });
+  wrap.querySelectorAll('[data-rail-insp]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const m = state.models.find(x => x.model_id === btn.dataset.railInsp);
+      if (m) openModelInspector(m);
+    });
+  });
+  wrap.querySelectorAll('[data-rail-fav]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const [mid, v] = btn.dataset.railFav.split(':');
+      await patchModelMeta(mid, { favorite: v === '1' });
+      await refreshModelsData();
+      renderRightAssetRail();
+    });
+  });
+}
+
+// ==================== BINDINGS ====================
+function bindUI() {
+  // Top workspace switcher
+  document.querySelectorAll('#mainNav [data-workspace]').forEach(btn => {
+    btn.addEventListener('click', () => switchWorkspace(btn.dataset.workspace));
+  });
+
+  // Left vertical workflow rail
+  document.querySelectorAll('.stage-rail [data-stage]').forEach(btn => {
+    btn.addEventListener('click', () => switchStage(btn.dataset.stage));
+  });
+  $('railBtnBatch').addEventListener('click', () => switchStage('batch'));
+  $('railBtnProToggle').addEventListener('click', () => setUiMode(state.uiMode === 'simple' ? 'pro' : 'simple'));
+
+  // Simple / Pro toggle
+  document.querySelectorAll('#uiModeToggle [data-uimode]').forEach(btn => {
+    btn.addEventListener('click', () => setUiMode(btn.dataset.uimode));
+  });
+
+  // Right dock tabs (Assets vs Lighting & Shaders)
+  function setRightDockTab(tabKey) {
+    const isLight = tabKey === 'lighting';
+    document.querySelectorAll('#rightDockTabs [data-righttab]').forEach(b => {
+      b.classList.toggle('active', b.dataset.righttab === tabKey);
+    });
+    $('rightPaneAssets').classList.toggle('hidden', isLight);
+    $('rightPaneLighting').classList.toggle('hidden', !isLight);
+    $('btnLightPopover').classList.toggle('active-pill', isLight && !$('studioWorkspace').classList.contains('right-collapsed'));
+  }
+
+  document.querySelectorAll('#rightDockTabs [data-righttab]').forEach(b => {
+    b.addEventListener('click', () => setRightDockTab(b.dataset.righttab));
+  });
+
+  // Right rail collapse toggle
+  $('btnToggleRightRail').addEventListener('click', () => {
+    const collapsed = $('studioWorkspace').classList.toggle('right-collapsed');
+    $('btnToggleRightRail').classList.toggle('active-pill', !collapsed);
+    const lightTabActive = !$('rightPaneLighting').classList.contains('hidden');
+    $('btnLightPopover').classList.toggle('active-pill', !collapsed && lightTabActive);
+    requestAnimationFrame(() => state.viewer?.resize());
+  });
+  $('btnExpandFullLibrary').addEventListener('click', () => switchWorkspace('library'));
+
+  // Right rail filters
+  $('railProjectSelect').addEventListener('change', (e) => {
+    state.railProject = e.target.value;
+    renderRightAssetRail();
+  });
+  $('railSearch').addEventListener('input', (e) => {
+    state.railSearch = e.target.value;
+    renderRightAssetRail();
+  });
+  $('btnRailFavOnly').addEventListener('click', () => {
+    state.railFavOnly = !state.railFavOnly;
+    $('btnRailFavOnly').textContent = state.railFavOnly ? '★' : '☆';
+    $('btnRailFavOnly').classList.toggle('active-pill', state.railFavOnly);
+    renderRightAssetRail();
+  });
+  document.querySelectorAll('#railModeSeg [data-railmode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#railModeSeg [data-railmode]').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      state.railMode = b.dataset.railmode;
+      renderRightAssetRail();
+    });
+  });
+
+  // Collapsible bottom drawer
+  document.querySelectorAll('#drawerTabs .drawer-tab').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const wasActive = btn.classList.contains('active');
+      if (state.drawerExpanded && wasActive) {
+        setDrawerExpanded(false);
+      } else {
+        setDrawerExpanded(true, btn.dataset.dtab);
+      }
+    });
+  });
+  $('btnToggleDrawer').addEventListener('click', () => setDrawerExpanded(!state.drawerExpanded));
+
+  // Range readouts
+  const degSliders = new Set(['lightAzimuthSlider', 'keyElevationSlider', 'fovSlider']);
+  document.querySelectorAll('input[type="range"]').forEach(r => {
+    r.addEventListener('input', () => {
+      const ro = $(`val_${r.id}`);
+      if (ro) ro.textContent = degSliders.has(r.id) ? `${r.value}°` : r.value;
+    });
+  });
+
+  // Presets & modes
+  $('geoPreset').addEventListener('change', () => selectGeoPreset($('geoPreset').value, true));
+  $('texPreset').addEventListener('change', () => selectTexPreset($('texPreset').value, true));
+  $('geo_mode').addEventListener('change', toggleGeoConditionals);
+  $('geo_use_independent_seeds').addEventListener('change', toggleGeoConditionals);
+  $('tex_mode').addEventListener('change', () => {
+    syncTexModeButtons($('tex_mode').value);
+    toggleTexConditionals();
+    syncContextualStagesWithActiveModel();
+  });
+  document.querySelectorAll('#texModeSeg [data-texmode]').forEach(b => {
+    b.addEventListener('click', () => {
+      const mode = b.dataset.texmode;
+      $('tex_mode').value = mode;
+      syncTexModeButtons(mode);
+      if (mode === 'rebake_def' && state.bootstrap?.presets_tex?.tex_rebake_def) {
+        selectTexPreset('tex_rebake_def', false);
+        $('tex_mode').value = 'rebake_def';
+      } else if (mode === 'rediffuse_tex' && state.bootstrap?.presets_tex?.tex_rediffuse) {
+        selectTexPreset('tex_rediffuse', false);
+        $('tex_mode').value = 'rediffuse_tex';
+      }
+      toggleTexConditionals();
+      syncContextualStagesWithActiveModel();
+    });
+  });
+
+  // Refine stage controls
+  document.querySelectorAll('#refineModeCards [data-refinemode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#refineModeCards [data-refinemode]').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      state.refineMode = b.dataset.refinemode;
+      syncContextualStagesWithActiveModel();
+    });
+  });
+  document.querySelectorAll('#refinePolyPills [data-poly]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('#refinePolyPills [data-poly]').forEach(x => x.classList.remove('active'));
+      b.classList.add('active');
+      if (b.dataset.poly === 'raw') {
+        state.refineRawFmc = true;
+      } else {
+        state.refineRawFmc = false;
+        $('refineCustomFaces').value = Number(b.dataset.poly);
+      }
+    });
+  });
+  $('refineCustomFaces').addEventListener('input', () => {
+    state.refineRawFmc = false;
+    document.querySelectorAll('#refinePolyPills [data-poly]').forEach(x => {
+      x.classList.toggle('active', x.dataset.poly === $('refineCustomFaces').value);
+    });
+  });
+
+  // Seeds
+  $('geoRandSeed').addEventListener('click', () => {
+    const s = Math.floor(Math.random() * 2147483647);
+    $('geo_seed').value = s;
+    $('geo_coarse_seed').value = s;
+    $('geo_detail_seed').value = s;
+  });
+  $('texRandSeed').addEventListener('click', () => {
+    $('tex_seed').value = Math.floor(Math.random() * 2147483647);
+  });
+
+  // Dropzones
+  setupImageDropzone('geoDropzone', 'geoFileInput', 'geoImgPreview', 'geoDropHint', 'geoImgMeta', (info) => {
+    state.geoImagePath = info.path;
+    state.geoImageUrl = info.url;
+    $('btnClearGeoImg').classList.remove('hidden');
+    $('geo_remove_background').checked = !info.filename.toLowerCase().includes('rgba');
+  });
+  $('btnClearGeoImg').addEventListener('click', (e) => {
+    e.stopPropagation();
+    state.geoImagePath = '';
+    state.geoImageUrl = '';
+    $('geoImgPreview').classList.add('hidden');
+    $('geoImgMeta').classList.add('hidden');
+    $('geoDropHint').classList.remove('hidden');
+    $('btnClearGeoImg').classList.add('hidden');
+  });
+
+  setupImageDropzone('texDropzone', 'texFileInput', 'texImgPreview', 'texDropHint', 'texImgMeta', (info) => {
+    state.texImagePath = info.path;
+    state.texImageUrl = info.url;
+    state.texCustomImgUploaded = true;
+  });
+
+  window.addEventListener('paste', async (e) => {
+    const item = Array.from(e.clipboardData?.items || []).find(x => x.type.startsWith('image/'));
+    if (!item) return;
+    const file = item.getAsFile();
+    if (!file) return;
+    const info = await uploadOne(file);
+    if (state.stage === 'texture') {
+      state.texImagePath = info.path;
+      state.texImageUrl = info.url;
+      state.texCustomImgUploaded = true;
+      showDropPreview('texImgPreview', 'texDropHint', 'texImgMeta', info.url, info.filename, info.size);
+    } else {
+      state.geoImagePath = info.path;
+      state.geoImageUrl = info.url;
+      $('btnClearGeoImg').classList.remove('hidden');
+      showDropPreview('geoImgPreview', 'geoDropHint', 'geoImgMeta', info.url, info.filename, info.size);
+      switchStage('create');
+    }
+    toast('Изображение вставлено из буфера', 'ok');
+  });
+
+  const vWrap = document.querySelector('.viewer-wrap');
+  vWrap.addEventListener('dragover', (e) => e.preventDefault());
+  vWrap.addEventListener('drop', async (e) => {
+    e.preventDefault();
+    const file = e.dataTransfer?.files?.[0];
+    if (file && /\.(glb|gltf|obj|ply)$/i.test(file.name)) {
+      const blobUrl = URL.createObjectURL(file);
+      await loadPrimaryMesh(blobUrl, file.name, null, file.name);
+      toast(`Открыт локальный файл: ${file.name}`, 'ok');
+    }
+  });
+
+  $('btnTexPickMesh').addEventListener('click', () => $('texMeshInput').click());
+  $('texMeshInput').addEventListener('change', async () => {
+    const f = $('texMeshInput').files?.[0];
+    if (!f) return;
+    const info = await uploadOne(f);
+    state.texMeshPath = info.path;
+    state.texSourceJobId = '';
+    state.texCustomMeshUploaded = true;
+    $('tex_mesh_path').value = info.path;
+    $('texSceneVsTargetHint')?.classList.add('hidden');
+    $('texActiveMeshCard').innerHTML = `
+      <div class="tmc-body">
+        <div class="tmc-title">📄 ${escHtml(info.filename)}</div>
+        <div class="tmc-meta">Внешний 3D-меш · <button type="button" class="btn-link" id="btnResetCustomMesh">Вернуть авто-меш</button></div>
+      </div>`;
+    $('btnResetCustomMesh')?.addEventListener('click', () => {
+      state.texCustomMeshUploaded = false;
+      syncContextualStagesWithActiveModel();
+    });
+    $('texHighPolyGuard').classList.add('hidden');
+    toast(`Загружен свой меш: ${info.filename}`, 'ok');
+  });
+
+  $('btnTexUseLastGeoImg').addEventListener('click', () => {
+    state.texCustomImgUploaded = false;
+    syncContextualStagesWithActiveModel();
+    toast('Подставлен референс активной модели', 'ok');
+  });
+  $('btnTexUseLastGeoMesh').addEventListener('click', () => {
+    state.texCustomMeshUploaded = false;
+    syncContextualStagesWithActiveModel();
+    toast('Подставлен меш активной модели', 'ok');
+  });
+
+  // Primary Run CTAs
+  $('btnRunGeo').addEventListener('click', runGeo);
+  $('btnRunRefine').addEventListener('click', runRefineStage);
+  $('btnRunTex').addEventListener('click', runTex);
+  $('btnRunBatch').addEventListener('click', runBatchPresets);
+  $('btnEnhanceExistingPbr')?.addEventListener('click', async () => {
+    const jid = $('btnEnhanceExistingPbr')?.dataset?.texJobId;
+    if (!jid) return;
+    const wantNorm = $('tex_bake_normal_from_highpoly')?.checked ?? true;
+    const wantHp = $('tex_export_highpoly_pbr')?.checked ?? true;
+    try {
+      setBusyUI(true, 'Запекание 4K Normal + High-Poly PBR...');
+      await api('/api/tex/enhance_highpoly', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          job_id: jid,
+          bake_normal: wantNorm || !wantHp,
+          transfer_highpoly: wantHp || (!wantNorm && !wantHp),
+        }),
+      });
+      toast('Запущено восстановление High-Poly деталей!', 'info');
+    } catch (e) {
+      setBusyUI(false, 'Ошибка');
+      toast(e.message, 'err');
+    }
+  });
+
+  $('btnUnload').addEventListener('click', async () => {
+    try { await api('/api/worker/unload', { method: 'POST' }); toast('VRAM очищена', 'ok'); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $('btnStop').addEventListener('click', async () => {
+    state.chainedNextAction = null;
+    try { await api('/api/worker/stop', { method: 'POST' }); setBusyUI(false, 'Остановлено'); toast('Воркер остановлен', 'info'); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+
+  // Viewer HUD controls
+  document.querySelectorAll('[data-viewmode]').forEach(b => {
+    b.addEventListener('click', () => {
+      document.querySelectorAll('[data-viewmode]').forEach(x => x.classList.remove('active-pill'));
+      b.classList.add('active-pill');
+      const mode = b.dataset.viewmode;
+      state.activeViewMode = mode;
+      $('matcapVariant').classList.toggle('hidden', mode !== 'matcap');
+      state.viewer.setMode(mode);
+      updateUVWarningHUD();
+    });
+  });
+  $('matcapVariant').addEventListener('change', (e) => state.viewer.setMatcap(e.target.value));
+  function syncSlider(id, val, suffix = '') {
+    const el = $(id);
+    if (!el || val === undefined || val === null) return;
+    el.value = val;
+    const ro = $(`val_${id}`);
+    if (ro) ro.textContent = `${el.value}${suffix}`;
+  }
+
+  document.querySelectorAll('[data-cam]').forEach(b => {
+    b.addEventListener('click', () => {
+      const camKey = b.dataset.cam;
+      state.activeCamPreset = camKey;
+      state.viewer.setCameraPreset(camKey);
+      // Compensate key-light azimuth for opposite-side sculptural portrait bust framing
+      if (state.activeLookKey === 'sculpt_ref') {
+        const az = camKey === 'portrait' ? 285 : 0;
+        state.viewer.setLightAzimuth(az);
+        syncSlider('lightAzimuthSlider', az, '°');
+      }
+    });
+  });
+  $('btnResetCam').addEventListener('click', () => {
+    state.activeCamPreset = '3/4';
+    state.viewer.resetCamera();
+    if (state.activeLookKey === 'sculpt_ref') {
+      state.viewer.setLightAzimuth(0);
+      syncSlider('lightAzimuthSlider', 0, '°');
+    }
+  });
+  $('btnToggleGrid').addEventListener('click', () => {
+    $('btnToggleGrid').classList.toggle('active-pill', state.viewer.toggleGrid());
+  });
+  $('btnToggleRotate').addEventListener('click', () => {
+    $('btnToggleRotate').classList.toggle('active-pill', state.viewer.toggleRotate());
+  });
+  $('chkDoubleSide').addEventListener('change', (e) => state.viewer.setDoubleSide(e.target.checked));
+  const LIGHT_SCHEME_SLIDERS = {
+    studio:     { env: 'softbox',   el: 42, key: 2.42, fill: 0.74, rim: 0.98 },
+    sculpt_ref: { env: 'softbox',   el: 38, key: 2.80, fill: 0.24, rim: 0.48 },
+    rim:        { env: 'rim_drama', el: 40, key: 1.95, fill: 0.38, rim: 2.85 },
+    warm:       { env: 'atelier',   el: 42, key: 2.35, fill: 0.75, rim: 1.30 },
+    neutral:    { env: 'neutral',   el: 45, key: 1.20, fill: 0.95, rim: 0.40 },
+    flat:       { env: 'neutral',   el: 45, key: 0.40, fill: 0.40, rim: 0.15 },
+  };
+  $('lightPreset').addEventListener('change', (e) => {
+    const scheme = e.target.value;
+    state.viewer.setLighting(scheme);
+    const s = LIGHT_SCHEME_SLIDERS[scheme];
+    if (s) {
+      if ($('envMapSelect')) $('envMapSelect').value = s.env;
+      syncSlider('keyElevationSlider', s.el, '°');
+      syncSlider('keyIntensitySlider', s.key);
+      syncSlider('fillIntensitySlider', s.fill);
+      syncSlider('rimIntensitySlider', s.rim);
+    }
+  });
+  $('envMapSelect').addEventListener('change', (e) => state.viewer.setEnvMap(e.target.value));
+  $('bgPreset').addEventListener('change', (e) => state.viewer.setBackground(e.target.value));
+  $('toneMappingSelect').addEventListener('change', (e) => state.viewer.setToneMapping(e.target.value));
+  $('btnLightPopover').addEventListener('click', () => {
+    const ws = $('studioWorkspace');
+    const isCollapsed = ws.classList.contains('right-collapsed');
+    const isLightOpen = !$('rightPaneLighting').classList.contains('hidden');
+    if (isCollapsed) {
+      ws.classList.remove('right-collapsed');
+      $('btnToggleRightRail').classList.add('active-pill');
+      setRightDockTab('lighting');
+      requestAnimationFrame(() => state.viewer?.resize());
+    } else if (!isLightOpen) {
+      setRightDockTab('lighting');
+    } else {
+      setRightDockTab('assets');
+    }
+  });
+  $('exposureSlider').addEventListener('input', (e) => state.viewer.setExposure(e.target.value));
+  $('envIntensitySlider').addEventListener('input', (e) => state.viewer.setEnvIntensity(e.target.value));
+  $('lightAzimuthSlider').addEventListener('input', (e) => state.viewer.setLightAzimuth(e.target.value));
+  $('keyElevationSlider').addEventListener('input', (e) => state.viewer.setKeyElevation(e.target.value));
+  $('keyIntensitySlider').addEventListener('input', (e) => state.viewer.setKeyIntensity(e.target.value));
+  $('fillIntensitySlider').addEventListener('input', (e) => state.viewer.setFillIntensity(e.target.value));
+  $('rimIntensitySlider').addEventListener('input', (e) => state.viewer.setRimIntensity(e.target.value));
+  $('chkShadows').addEventListener('change', (e) => state.viewer.setShadowsEnabled(e.target.checked));
+  $('shadowSoftnessSlider').addEventListener('input', (e) => state.viewer.setShadowSoftness(e.target.value));
+  $('chkAOEnabled').addEventListener('change', (e) => state.viewer.setAOEnabled(e.target.checked));
+  $('aoIntensitySlider').addEventListener('input', (e) => state.viewer.setAOIntensity(e.target.value));
+  $('aoRadiusSlider').addEventListener('input', (e) => state.viewer.setAORadius(e.target.value));
+  $('cavitySlider').addEventListener('input', (e) => state.viewer.setCavity(e.target.value));
+  $('clayPresetSelect').addEventListener('change', (e) => {
+    const presetKey = e.target.value;
+    state.viewer.setClayPreset(presetKey);
+    const cp = CLAY_PRESETS[presetKey];
+    if (cp) {
+      $('clayColorPicker').value = cp.color;
+      syncSlider('clayRoughnessSlider', cp.roughness);
+      syncSlider('claySheenSlider', cp.sheen);
+    }
+  });
+  $('clayColorPicker').addEventListener('input', (e) => state.viewer.setClayColor(e.target.value));
+  $('clayRoughnessSlider').addEventListener('input', (e) => state.viewer.setClayRoughness(e.target.value));
+  $('claySheenSlider').addEventListener('input', (e) => state.viewer.setClaySheen(e.target.value));
+  $('fovSlider').addEventListener('input', (e) => state.viewer.setFov(e.target.value));
+
+  function activateLookPresetUI(lookKey) {
+    const look = state.viewer.applyStudioLook(lookKey);
+    state.activeLookKey = lookKey;
+    document.querySelectorAll('#studioLookPills [data-look]').forEach(b => b.classList.toggle('active', b.dataset.look === lookKey));
+    const newMode = state.viewer.mode;
+    state.activeViewMode = newMode;
+    document.querySelectorAll('[data-viewmode]').forEach(x => x.classList.toggle('active-pill', x.dataset.viewmode === newMode));
+    $('matcapVariant').classList.toggle('hidden', newMode !== 'matcap');
+    $('btnLookSculptRef').classList.toggle('active-pill', lookKey === 'sculpt_ref');
+
+    // Sync every control & numeric readout in "Свет & Шейдер" 1:1 with WebGL state!
+    if ($('bgPreset') && look.background) $('bgPreset').value = look.background;
+    if ($('lightPreset') && look.lighting) $('lightPreset').value = look.lighting;
+    if ($('envMapSelect') && look.envMap) $('envMapSelect').value = look.envMap;
+    if ($('toneMappingSelect') && look.toneMapping) $('toneMappingSelect').value = look.toneMapping;
+    if (look.clayPreset && CLAY_PRESETS[look.clayPreset]) {
+      const cp = CLAY_PRESETS[look.clayPreset];
+      if ($('clayPresetSelect')) $('clayPresetSelect').value = look.clayPreset;
+      if ($('clayColorPicker')) $('clayColorPicker').value = cp.color;
+      syncSlider('clayRoughnessSlider', cp.roughness);
+      syncSlider('claySheenSlider', cp.sheen);
+    }
+    const effectiveAz = (lookKey === 'sculpt_ref' && state.activeCamPreset === 'portrait') ? 285 : (look.lightAzimuth ?? 0);
+    if (effectiveAz !== (look.lightAzimuth ?? 0)) {
+      state.viewer.setLightAzimuth(effectiveAz);
+    }
+    syncSlider('lightAzimuthSlider', effectiveAz, '°');
+    syncSlider('keyElevationSlider', look.keyElevation, '°');
+    syncSlider('keyIntensitySlider', look.keyIntensity);
+    syncSlider('fillIntensitySlider', look.fillIntensity);
+    syncSlider('rimIntensitySlider', look.rimIntensity);
+    syncSlider('shadowSoftnessSlider', look.shadowSoftness);
+    syncSlider('envIntensitySlider', look.envIntensity);
+    syncSlider('exposureSlider', look.exposure);
+    syncSlider('aoIntensitySlider', look.aoIntensity);
+    syncSlider('aoRadiusSlider', look.aoRadius);
+    syncSlider('cavitySlider', look.cavity);
+    if ($('chkAOEnabled')) $('chkAOEnabled').checked = Boolean(look.aoEnabled);
+    if ($('chkShadows')) $('chkShadows').checked = Boolean(look.shadowsEnabled);
+    updateUVWarningHUD();
+  }
+  $('btnLookSculptRef').addEventListener('click', () => {
+    const isRef = $('btnLookSculptRef').classList.contains('active-pill');
+    activateLookPresetUI(isRef ? 'tripo_pbr' : 'sculpt_ref');
+  });
+  document.querySelectorAll('#studioLookPills [data-look]').forEach(b => {
+    b.addEventListener('click', () => activateLookPresetUI(b.dataset.look));
+  });
+
+  // Stage Pipeline Dock slots
+  document.querySelectorAll('#meshSlotSwitch [data-slot]').forEach(b => {
+    b.addEventListener('click', () => switchMeshSlot(b.dataset.slot));
+  });
+  $('vbarVersionSelect').addEventListener('change', (e) => {
+    const j = findJobById(e.target.value);
+    if (j) openJob(j, state.currentModel);
+  });
+  $('btnOpenActiveInspector').addEventListener('click', () => {
+    if (state.currentModel) openModelInspector(state.currentModel, state.currentJob?.job_id);
+    else toast('Сначала выберите модель', 'info');
+  });
+  $('vbarCompareBSelect').addEventListener('change', async (e) => {
+    const val = e.target.value;
+    if (!val) {
+      state.compareB = null;
+      await loadSecondaryComparison();
+      return;
+    }
+    if (val.startsWith('url:')) {
+      const directUrl = val.slice(4);
+      const labelTxt = e.target.selectedOptions?.[0]?.textContent || 'Сравнение';
+      state.compareB = { url: directUrl, label: labelTxt };
+      await loadSecondaryComparison();
+      return;
+    }
+    const j = findJobById(val);
+    const url = j?.urls?.textured_normal_glb || j?.urls?.textured_glb || j?.urls?.detail_glb || j?.urls?.coarse_glb || j?.urls?.primary_mesh;
+    if (url) {
+      state.compareB = { url, label: `${j.title || j.job_id}` };
+      await loadSecondaryComparison();
+    }
+  });
+  $('btnSplitCompare').addEventListener('click', toggleSplitCompare);
+  $('btnSave3DPreview').addEventListener('click', saveCurrent3DPreview);
+  $('btnOpenJobFolder').addEventListener('click', async () => {
+    const p = state.currentJob ? (state.currentJob.folder_path || '') : '';
+    await api('/api/open_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: p }) });
+  });
+
+  $('btnClearLog').addEventListener('click', () => { $('dtab-logs').innerHTML = ''; });
+  $('btnClearSysLog').addEventListener('click', () => { $('sysLogBox').textContent = ''; });
+  $('btnRefreshJobs').addEventListener('click', async () => {
+    await Promise.all([refreshJobs(), refreshModelsData()]);
+    renderRightAssetRail();
+  });
+  $('btnCopyRepro').addEventListener('click', async () => {
+    await navigator.clipboard.writeText($('reproBox').textContent);
+    toast('Код скопирован', 'ok');
+  });
+
+  // Full Library Page controls
+  $('btnLibOpenRoot').addEventListener('click', () => api('/api/open_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}) }));
+  $('btnLibCreateProject').addEventListener('click', async () => {
+    const name = $('libNewProjectName').value.trim();
+    if (!name) return;
+    const res = await api('/api/library/projects', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }) });
+    $('libNewProjectName').value = '';
+    state.projects = res.projects;
+    state.libProject = res.project.slug;
+    renderProjectsList();
+    renderRightAssetRail();
+    refreshLibrary();
+    toast(`Папка проекта создана: ${res.project.slug}`, 'ok');
+  });
+  $('btnLibReindex').addEventListener('click', async () => {
+    const r = await api('/api/library/reindex', { method: 'POST' });
+    toast(`Переиндексировано: ${r.index?.total_items ?? 0} запусков`, 'ok');
+    await Promise.all([refreshLibrary(), refreshModelsData()]);
+    renderRightAssetRail();
+  });
+  $('btnLibRenderMissingThumbs').addEventListener('click', async () => {
+    try {
+      const r = await api('/api/library/render_missing_thumbs', { method: 'POST' });
+      toast((r.started || (r.queued ?? 0) > 0) ? `Рендер превью запущен (${r.queued})...` : 'Все 3D-превью уже готовы!', 'ok');
+      setTimeout(async () => { await refreshModelsData(); renderRightAssetRail(); refreshLibrary(); }, 4000);
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  document.querySelectorAll('#libViewToggle [data-libview]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#libViewToggle [data-libview]').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.libViewMode = btn.dataset.libview;
+      refreshLibrary();
+    });
+  });
+  ['libSearch', 'libFilterKind', 'libFilterPreset', 'libSort', 'libFavOnly'].forEach(id => {
+    $(id).addEventListener(id === 'libSearch' ? 'input' : 'change', refreshLibrary);
+  });
+
+  // Modals
+  $('btnEditCancel').addEventListener('click', () => $('libEditModal').classList.add('hidden'));
+  $('btnEditSave').addEventListener('click', async () => {
+    const id = $('editJobId').value;
+    await api(`/api/library/items/${id}`, {
+      method: 'PATCH', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: $('editTitle').value,
+        project: $('editProject').value,
+        tags: $('editTags').value,
+        notes: $('editNotes').value,
+      }),
+    });
+    $('libEditModal').classList.add('hidden');
+    toast('Сохранено', 'ok');
+    await Promise.all([refreshLibrary(), refreshJobs(), refreshModelsData()]);
+    renderRightAssetRail();
+  });
+
+  $('inspCloseBtn').addEventListener('click', () => $('modelInspectorModal').classList.add('hidden'));
+  $('modelInspectorModal').addEventListener('click', (e) => {
+    if (e.target === $('modelInspectorModal')) $('modelInspectorModal').classList.add('hidden');
+  });
+  $('inspOpenBest3D').addEventListener('click', () => {
+    if (!state.inspectorModel) return;
+    $('modelInspectorModal').classList.add('hidden');
+    switchWorkspace('studio');
+    openUnifiedModel(state.inspectorModel);
+  });
+
+  $('btnAgentModal').addEventListener('click', async () => {
+    await loadAgentInfo();
+    $('agentApiModal').classList.remove('hidden');
+  });
+  $('agentModalClose').addEventListener('click', () => $('agentApiModal').classList.add('hidden'));
+  $('agentApiModal').addEventListener('click', (e) => {
+    if (e.target === $('agentApiModal')) $('agentApiModal').classList.add('hidden');
+  });
+
+  // System & Audit
+  $('btnSaveSettings').addEventListener('click', saveSettings);
+  $('btnSaveModelsDir').addEventListener('click', saveSettings);
+  $('btnCheckEnv').addEventListener('click', async () => {
+    try { await api('/api/tools/check_env', { method: 'POST' }); toast('Проверка окружения запущена'); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $('btnBenchAttn').addEventListener('click', async () => {
+    try { await api('/api/tools/benchmark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ save: true }) }); toast('Бенчмарк запущен (~15-30с)'); }
+    catch (e) { toast(e.message, 'err'); }
+  });
+  $('btnApplyFlashSet').addEventListener('click', async () => {
+    const dit = $('quickSetDit').value;
+    const vae = $('quickSetVae').value;
+    try {
+      await api('/api/tools/benchmark', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ set_backends: [dit, vae] }) });
+      toast(`Профиль ${dit}/${vae} записывается...`, 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('btnHfLogin').addEventListener('click', async () => {
+    const tok = $('hfTokenInput').value.trim();
+    if (!tok) return toast('Введите HF токен', 'err');
+    try {
+      await api('/api/hf/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: tok }) });
+      $('hfTokenInput').value = '';
+      updateHfBadge(true);
+      toast('Hugging Face подключён', 'ok');
+    } catch (e) { toast(e.message, 'err'); }
+  });
+
+  $('auditSearch').addEventListener('input', () => renderAuditTable(state.bootstrap.hidden_audit, $('auditSearch').value, $('auditStatusFilter').value));
+  $('auditStatusFilter').addEventListener('change', () => renderAuditTable(state.bootstrap.hidden_audit, $('auditSearch').value, $('auditStatusFilter').value));
+  $('btnLoadAgentsMd').addEventListener('click', async () => {
+    $('agentsMdWrap').classList.remove('hidden');
+    try {
+      const res = await fetch('/api/agents.md');
+      $('agentsMdBox').textContent = res.ok ? await res.text() : 'README_AGENTS.md недоступен.';
+    } catch (e) { $('agentsMdBox').textContent = `Ошибка: ${e.message}`; }
+  });
+  $('btnCloseAgentsMd').addEventListener('click', () => $('agentsMdWrap').classList.add('hidden'));
+  $('btnCopyAgentCurl').addEventListener('click', async () => {
+    await navigator.clipboard.writeText(buildCurlSnippet());
+    toast('curl скопирован', 'ok');
+  });
+  $('btnCopyAgentPy').addEventListener('click', async () => {
+    await navigator.clipboard.writeText(buildPythonSnippet());
+    toast('Python скопирован', 'ok');
+  });
+
+  setInterval(pollStatus, 3000);
+}
+
+async function uploadOne(file) {
+  const fd = new FormData();
+  fd.append('file', file);
+  return api('/api/upload', { method: 'POST', body: fd });
+}
+
+function showDropPreview(imgId, hintId, metaId, url, name, size) {
+  const img = $(imgId);
+  img.src = url;
+  img.classList.remove('hidden');
+  $(hintId).classList.add('hidden');
+  const meta = $(metaId);
+  meta.textContent = size ? `${name} (${(size / 1024).toFixed(0)} KB)` : name;
+  meta.classList.remove('hidden');
+}
+
+function setupImageDropzone(zoneId, inputId, imgId, hintId, metaId, onUploaded) {
+  const zone = $(zoneId);
+  const input = $(inputId);
+  zone.addEventListener('click', () => input.click());
+  const handle = async (file) => {
+    if (!file) return;
+    try {
+      const info = await uploadOne(file);
+      showDropPreview(imgId, hintId, metaId, info.url, info.filename, info.size);
+      onUploaded(info);
+    } catch (e) { toast(e.message, 'err'); }
+  };
+  input.addEventListener('change', () => handle(input.files?.[0]));
+  zone.addEventListener('dragover', (e) => { e.preventDefault(); zone.classList.add('dragover'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('dragover'));
+  zone.addEventListener('drop', (e) => {
+    e.preventDefault();
+    zone.classList.remove('dragover');
+    handle(e.dataTransfer?.files?.[0]);
+  });
+}
+
+// ==================== RUN ACTIONS (CREATE, RETOPO, PBR & AUTO-CHAIN!) ====================
+async function runGeo() {
+  const params = readGeoParams();
+  if (!['redecode', 'detail_from_coarse', 'detail_from_coarse_latents'].includes(params.mode) && !state.geoImagePath) {
+    return toast('Перетащите входное изображение или выберите пример!', 'err');
+  }
+  try {
+    setBusyUI(true, 'Запуск генерации 3D...');
+    await api('/api/geo/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_path: state.geoImagePath,
+        project: $('geo_project').value.trim() || 'default',
+        title: $('geo_title').value.trim(),
+        preset: $('geoPreset').value,
+        params,
+      }),
+    });
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+async function runRefineStage() {
+  const model = state.currentModel;
+  const job = state.currentJob;
+  const latJob = findBestLatentJob(model, job, state.refineMode === 'redecode');
+  if (!latJob) {
+    return toast('У выбранной модели нет сохранённых .pt латентов!', 'err');
+  }
+  const baseParams = readGeoParams();
+  const nFaces = Number($('refineCustomFaces').value) || 100000;
+  const params = {
+    ...baseParams,
+    mode: state.refineMode,
+    source_job_id: latJob.job_id,
+    n_faces: nFaces,
+    return_orig_mesh: Boolean(state.refineRawFmc),
+    detail_fmc_iso: Number($('refineIsoSlider').value),
+    fix: $('refineFixMesh').checked,
+    run_intersection_audit: $('refineAuditIntersections').checked,
+  };
+  const presetName = state.refineMode === 'redecode' && nFaces === 100000 ? 'redecode_for_tex_100k' : '';
+  const proj = model?.project || latJob.project || 'default';
+  const baseTitle = model?.title || latJob.title || proj;
+  try {
+    setBusyUI(true, state.refineMode === 'redecode' ? `Ретопо ${fmtFaces(nFaces)}...` : 'Re-anchor Detail...');
+    await api('/api/geo/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: proj,
+        title: `${baseTitle} — ${state.refineRawFmc ? 'Raw FMC' : fmtFaces(nFaces)}`,
+        source_job_id: latJob.job_id,
+        preset: presetName,
+        params,
+      }),
+    });
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+async function runTex() {
+  const params = readTexParams();
+  const model = state.currentModel;
+  const job = state.currentJob;
+  const proj = $('tex_project').value.trim() || model?.project || job?.project || 'default';
+  const titleBase = $('tex_title').value.trim() || (model?.title ? `${model.title} — PBR` : '');
+
+  // Check if Smart Auto-Retopo 100k -> PBR chain should run first!
+  const guardVisible = !$('texHighPolyGuard').classList.contains('hidden');
+  if (params.mode === 'full' && guardVisible && $('texAutoRetopo100k').checked && !state.texCustomMeshUploaded) {
+    const chosenJob = state.texSourceJobId ? findJobById(state.texSourceJobId) : null;
+    const latJob = findDetailLatentForChosenMesh(chosenJob, model, job);
+    if (latJob) {
+      const pendingAction = {
+        type: 'tex_after_redecode',
+        awaitingPostResponse: true,
+        expectedJobId: '',
+        texParams: params,
+        texPreset: $('texPreset').value,
+        imagePath: state.texImagePath,
+        project: proj,
+        title: titleBase,
+      };
+      state.bufferedJobEvents = [];
+      state.chainedNextAction = pendingAction;
+      try {
+        setBusyUI(true, 'Шаг 1/2: Авто-ретопо 100k (~10с)...');
+        const geoRes = await api('/api/geo/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project: proj,
+            title: `${model?.title || latJob.title} — 100k (под PBR)`,
+            source_job_id: latJob.job_id,
+            preset: 'redecode_for_tex_100k',
+            params: { mode: 'redecode', source_job_id: latJob.job_id, n_faces: 100000 },
+          }),
+        });
+        pendingAction.expectedJobId = geoRes.job_id || '';
+        pendingAction.awaitingPostResponse = false;
+        const queued = state.bufferedJobEvents.splice(0);
+        for (const qEv of queued) handleEvent(qEv);
+        toast('Авто-ретопо 100k запущено → далее автоматически стартует PBR!', 'info');
+        return;
+      } catch (e) {
+        state.chainedNextAction = null;
+        const queued = state.bufferedJobEvents.splice(0);
+        for (const qEv of queued) handleEvent(qEv);
+        setBusyUI(false, 'Ошибка');
+        return toast(e.message, 'err');
+      }
+    }
+  }
+
+  const meshPath = $('tex_mesh_path').value.trim() || state.texMeshPath;
+  if (params.mode === 'full' && !meshPath && !state.texSourceJobId) {
+    return toast('Выберите 3D-модель справа или загрузите свой меш!', 'err');
+  }
+  if (params.mode === 'full' && !state.texImagePath && !state.texSourceJobId) {
+    return toast('Загрузите референс цвета!', 'err');
+  }
+  // Astra fix: for mode === 'full', never let hidden #tex_source_job_id (cached tex job) hijack source_job_id!
+  const effectiveSourceJobId = ['rediffuse_tex', 'rebake_def'].includes(params.mode)
+    ? (params.source_job_id || $('tex_source_job_id')?.value || '')
+    : (state.texSourceJobId || '');
+  const cleanParams = { ...params, source_job_id: effectiveSourceJobId };
+
+  if (['rediffuse_tex', 'rebake_def'].includes(params.mode) && !effectiveSourceJobId) {
+    return toast('У этой модели ещё нет готового PBR-запуска с кэшем UV!', 'err');
+  }
+
+  try {
+    setBusyUI(true, params.mode === 'rebake_def' ? 'Перепекание DEF (~10с)...' : 'Генерация PBR-текстуры...');
+    await api('/api/tex/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_path: state.texImagePath,
+        mesh_path: meshPath,
+        source_job_id: effectiveSourceJobId,
+        project: proj,
+        title: titleBase,
+        preset: $('texPreset').value,
+        params: cleanParams,
+      }),
+    });
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+async function runBatchPresets() {
+  if (!state.geoImagePath) return toast('Сначала выберите референс во вкладке «Создать»!', 'err');
+  const presets = Array.from(document.querySelectorAll('.batch-preset-cb:checked')).map(c => c.value);
+  if (!presets.length) return toast('Отметьте хотя бы один пресет.', 'err');
+  try {
+    setBusyUI(true, `Тест-матрица (${presets.length})...`);
+    await api('/api/geo/batch_presets', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_path: state.geoImagePath,
+        project: $('geo_project').value.trim() || 'benchmark',
+        presets,
+        params: readGeoParams(),
+      }),
+    });
+    toast(`Запущена матрица из ${presets.length} пресетов`, 'ok');
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+function setBusyUI(busy, stageText) {
+  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunBatch'].forEach(id => {
+    if ($(id)) $(id).disabled = busy;
+  });
+  if (stageText) $('progStage').textContent = stageText;
+  if (!busy) $('progBar').style.width = '100%';
+  else $('progBar').style.width = '5%';
+}
+
+// ==================== SSE EVENTS ====================
+function connectSSE() {
+  const es = new EventSource('/api/events');
+  es.onmessage = (e) => { try { handleEvent(JSON.parse(e.data)); } catch {} };
+  es.onerror = () => { es.close(); setTimeout(connectSSE, 3000); };
+}
+
+function handleEvent(ev) {
+  if (ev.type === 'stage') {
+    $('progStage').textContent = ev.message || ev.stage;
+    appendLog('dtab-logs', `[STAGE] ${ev.message || ev.stage}`, 'log-stage');
+  } else if (ev.type === 'progress') {
+    const pct = Math.round((ev.step / Math.max(ev.total, 1)) * 100);
+    let overall = pct;
+    let stageLabel = 'Detail';
+    if (ev.stage === 'coarse') { overall = Math.round(pct * 0.45); stageLabel = 'Coarse'; }
+    else if (ev.stage === 'detail') { overall = Math.round(45 + pct * 0.45); stageLabel = 'Detail'; }
+    else if (ev.stage === 'tex') { overall = Math.round(15 + pct * 0.75); stageLabel = 'PBR DiT'; }
+    $('progStage').textContent = `${stageLabel} ${ev.step}/${ev.total}`;
+    $('progPct').textContent = `${overall}%`;
+    $('progBar').style.width = `${overall}%`;
+  } else if (ev.type === 'log') {
+    appendLog('dtab-logs', ev.text, ev.stream === 'stderr' ? 'log-err' : '');
+  } else if (ev.type === 'tool_output') {
+    const box = $('sysLogBox');
+    if (box.textContent.startsWith('Нажмите')) box.textContent = '';
+    box.textContent += ev.text + '\n';
+    box.scrollTop = box.scrollHeight;
+    if (ev.done) {
+      toast(ev.rc === 0 ? `Готово: ${ev.tool}` : `Ошибка: ${ev.tool}`, ev.rc === 0 ? 'ok' : 'err');
+      pollStatus();
+      api('/api/bootstrap').then(b => { $('k3dJsonBox').textContent = JSON.stringify(b.kandinsky3d_json || {}, null, 2); }).catch(() => {});
+    }
+  } else if (ev.type === 'job_done') {
+    const next = state.chainedNextAction;
+    if (next?.awaitingPostResponse) {
+      state.bufferedJobEvents.push(ev);
+      return;
+    }
+    // Check if chained Step 2 (PBR after 100k Auto-Retopo) is pending for this exact job_id!
+    if (
+      next?.type === 'tex_after_redecode' &&
+      Boolean(next.expectedJobId) &&
+      next.expectedJobId === ev.job?.job_id &&
+      ev.job?.kind === 'geo'
+    ) {
+      state.chainedNextAction = null;
+      setBusyUI(true, 'Шаг 2/2: Генерация PBR-текстуры...');
+      api('/api/tex/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: next.imagePath,
+          source_job_id: ev.job.job_id,
+          project: next.project,
+          title: next.title,
+          preset: next.texPreset,
+          params: { ...next.texParams, mode: 'full', source_job_id: ev.job.job_id },
+        }),
+      }).catch(err => {
+        setBusyUI(false, 'Ошибка');
+        toast(err.message, 'err');
+      });
+      return;
+    }
+
+    setBusyUI(false, `Готово (${ev.job.timings?.total ?? '?'}с)`);
+    $('progPct').textContent = '100%';
+    appendLog('dtab-logs', `=== ГОТОВО ${ev.job.job_id} за ${ev.job.timings?.total ?? '?'}с ===`, 'log-ok');
+    toast(`Готово: ${ev.job.title || ev.job.job_id}`, 'ok');
+    Promise.all([refreshJobs(), refreshModelsData()]).then(async () => {
+      renderRightAssetRail();
+      const m = findModelForJob(ev.job.job_id);
+      await openJob(ev.job, m);
+      if (state.workspace === 'library') refreshLibrary();
+    });
+  } else if (ev.type === 'job_error') {
+    if (state.chainedNextAction?.awaitingPostResponse) {
+      state.bufferedJobEvents.push(ev);
+      return;
+    }
+    if (state.chainedNextAction?.expectedJobId && ev.job_id === state.chainedNextAction.expectedJobId) {
+      state.chainedNextAction = null;
+    }
+    setBusyUI(false, 'Ошибка');
+    appendLog('dtab-logs', `[ERROR] ${ev.error}\n${ev.traceback || ''}`, 'log-err');
+    toast(`Ошибка: ${ev.error}`, 'err');
+    refreshJobs();
+  }
+}
+
+// ==================== VIEWER, STAGE PIPELINE DOCK & SNAPSHOT ====================
+function findJobById(jobId) {
+  if (!jobId) return null;
+  const direct = state.jobs.find(j => j.job_id === jobId);
+  if (direct) return direct;
+  for (const m of state.models) {
+    const v = (m.versions || []).find(x => x.job_id === jobId);
+    if (v) return v;
+  }
+  return null;
+}
+
+function findModelForJob(jobId) {
+  if (!jobId) return null;
+  return state.models.find(m =>
+    m.cover_job_id === jobId ||
+    (m.versions || []).some(v => v.job_id === jobId)
+  ) || null;
+}
+
+function updateUVWarningHUD() {
+  const stats = state.lastViewerStats;
+  const show = state.activeViewMode === 'uv' && stats && stats.hasUV === false;
+  $('uvWarningHud').classList.toggle('hidden', !show);
+}
+
+async function loadPrimaryMesh(url, label, statsObj, filename = '') {
+  const seq = ++state.meshLoadSeq;
+  try {
+    const info = await state.viewer.primary.loadUrl(url, filename);
+    if (seq !== state.meshLoadSeq) {
+      if (typeof url === 'string' && url.startsWith('blob:')) {
+        try { URL.revokeObjectURL(url); } catch {}
+      }
+      return false;
+    }
+    if (state.activeBlobUrl && state.activeBlobUrl !== url) {
+      try { URL.revokeObjectURL(state.activeBlobUrl); } catch {}
+      state.activeBlobUrl = '';
+    }
+    if (typeof url === 'string' && url.startsWith('blob:')) {
+      state.activeBlobUrl = url;
+    }
+    $('viewerEmpty').classList.add('hidden');
+    $('lblPrimary').textContent = `A · ${label}`;
+    $('lblPrimary').classList.toggle('hidden', !state.splitEnabled);
+    $('btnDownloadGlb').href = url;
+    $('btnDownloadGlb').style.display = 'inline-flex';
+    state.lastViewerStats = info;
+    renderMeshStats(statsObj ? { ...info, ...statsObj } : info);
+    updateUVWarningHUD();
+    return true;
+  } catch (e) {
+    if (typeof url === 'string' && url.startsWith('blob:')) {
+      try { URL.revokeObjectURL(url); } catch {}
+    }
+    if (seq === state.meshLoadSeq) {
+      toast(`Ошибка загрузки 3D: ${e.message}`, 'err');
+    }
+    return false;
+  }
+}
+
+function renderMeshStats(s) {
+  const wrap = $('viewerStats');
+  if (!s) { wrap.innerHTML = ''; return; }
+  const chips = [];
+  if (s.faces !== undefined) chips.push(`<span class="stat-chip"><b>${Number(s.faces).toLocaleString()}</b> △</span>`);
+  if (s.vertices !== undefined) chips.push(`<span class="stat-chip"><b>${Number(s.vertices).toLocaleString()}</b> V</span>`);
+  if (s.hasUV !== undefined) chips.push(`<span class="stat-chip ${s.hasUV ? 'ok' : 'warn'}">UV <b>${s.hasUV ? '✓' : '—'}</b></span>`);
+  if (s.watertight !== null && s.watertight !== undefined) {
+    chips.push(`<span class="stat-chip ${s.watertight ? 'ok' : ''}"><b>${s.watertight ? 'Watertight' : 'UV Seams'}</b></span>`);
+  }
+  wrap.innerHTML = chips.join('');
+}
+
+function updateVersionSwitcherBar(job, model) {
+  const m = model || findModelForJob(job?.job_id);
+  state.currentModel = m;
+
+  $('vbarProjectBadge').textContent = m?.project || job?.project || 'default';
+  $('vbarModelTitle').textContent = m?.title || job?.title || job?.job_id || 'Модель';
+  $('btnSave3DPreview').disabled = !job;
+
+  const vSel = $('vbarVersionSelect');
+  vSel.innerHTML = '';
+  const versions = m?.versions?.length ? m.versions : (job ? [job] : []);
+  for (const v of versions) {
+    const opt = document.createElement('option');
+    opt.value = v.job_id;
+    const ms = v.mesh_stats?.textured || v.mesh_stats?.detail || v.mesh_stats?.coarse || {};
+    opt.textContent = `${roleLabel(v.stage_role || v.mode)} · ${fmtFaces(ms.faces)}`;
+    vSel.appendChild(opt);
+  }
+  if (job?.job_id) vSel.value = job.job_id;
+
+  const cmpSel = $('vbarCompareBSelect');
+  cmpSel.innerHTML = '<option value="">Окно B (авто)</option>';
+  // Direct A/B comparison of PBR methods on the active model!
+  const pbrVars = m?.pbr_variants || {};
+  if (pbrVars.standard?.url) {
+    const o = document.createElement('option');
+    o.value = `url:${pbrVars.standard.url}`;
+    o.textContent = `База PBR (${fmtFaces(pbrVars.standard.faces)} без Normal)`;
+    cmpSel.appendChild(o);
+  }
+  if (pbrVars.normal_4k?.url) {
+    const o = document.createElement('option');
+    o.value = `url:${pbrVars.normal_4k.url}`;
+    o.textContent = `Метод 1: PBR + 4K Normal (${fmtFaces(pbrVars.normal_4k.faces)})`;
+    cmpSel.appendChild(o);
+  }
+  if (pbrVars.highpoly_4k?.url) {
+    const o = document.createElement('option');
+    o.value = `url:${pbrVars.highpoly_4k.url}`;
+    o.textContent = `Метод 2: High-Poly PBR (${fmtFaces(pbrVars.highpoly_4k.faces)})`;
+    cmpSel.appendChild(o);
+  }
+  for (const v of versions) {
+    const u = v.urls?.textured_glb || v.urls?.detail_glb || v.urls?.coarse_glb || v.urls?.primary_mesh;
+    if (!u) continue;
+    const opt = document.createElement('option');
+    opt.value = v.job_id;
+    opt.textContent = `Версия: ${roleLabel(v.stage_role || v.mode)} (${v.preset || v.job_id.slice(-6)})`;
+    cmpSel.appendChild(opt);
+  }
+  for (const om of state.models) {
+    if (m && om.model_id === m.model_id) continue;
+    const cov = (om.versions || []).find(v => v.job_id === om.cover_job_id) || om.versions?.[0];
+    if (!cov) continue;
+    const opt = document.createElement('option');
+    opt.value = cov.job_id;
+    opt.textContent = `${om.title}`;
+    cmpSel.appendChild(opt);
+  }
+}
+
+function buildSlotsFromModelAndJob(job, model) {
+  const slots = { coarse: null, detail: null, redecode: null, textured: null, pbr_normal: null, pbr_highpoly: null };
+  if (model?.slots) {
+    for (const key of ['coarse', 'detail', 'redecode', 'textured']) {
+      const s = model.slots[key];
+      if (s?.url) {
+        const vj = findJobById(s.job_id) || (model.versions || []).find(v => v.job_id === s.job_id);
+        const ms = vj?.mesh_stats?.[key === 'redecode' ? 'detail' : key] || vj?.mesh_stats?.detail || vj?.mesh_stats?.coarse || { faces: s.faces };
+        slots[key] = { url: s.url, stats: ms, job: vj || job, label: `${roleLabel(key)}` };
+      }
+    }
+  }
+  const pv = model?.pbr_variants || {};
+  const texJob = slots.textured?.job || (job?.kind === 'tex' ? job : null);
+  if (pv.normal_4k?.url) {
+    slots.pbr_normal = {
+      url: pv.normal_4k.url,
+      stats: { ...(slots.textured?.stats || {}), faces: pv.normal_4k.faces },
+      job: texJob || job,
+      label: 'PBR + 4K Normal',
+    };
+  } else if (texJob?.urls?.textured_normal_glb) {
+    slots.pbr_normal = {
+      url: texJob.urls.textured_normal_glb,
+      stats: slots.textured?.stats || texJob.mesh_stats?.textured,
+      job: texJob,
+      label: 'PBR + 4K Normal',
+    };
+  }
+  if (pv.highpoly_4k?.url) {
+    slots.pbr_highpoly = {
+      url: pv.highpoly_4k.url,
+      stats: { faces: pv.highpoly_4k.faces || slots.detail?.stats?.faces },
+      job: texJob || job,
+      label: 'PBR 1.5M High-Poly',
+    };
+  } else if (texJob?.urls?.highpoly_textured_glb) {
+    slots.pbr_highpoly = {
+      url: texJob.urls.highpoly_textured_glb,
+      stats: { faces: texJob.highpoly_pbr_stats?.high_faces || slots.detail?.stats?.faces },
+      job: texJob,
+      label: 'PBR 1.5M High-Poly',
+    };
+  }
+
+  const u = job?.urls || {};
+  if (!slots.coarse && u.coarse_glb) slots.coarse = { url: u.coarse_glb, stats: job.mesh_stats?.coarse, job, label: 'Coarse' };
+  if (!slots.detail && u.detail_glb && job?.mode !== 'redecode') slots.detail = { url: u.detail_glb, stats: job.mesh_stats?.detail, job, label: 'Detail' };
+  if (!slots.redecode && u.detail_glb && job?.mode === 'redecode') slots.redecode = { url: u.detail_glb, stats: job.mesh_stats?.detail, job, label: 'Ретопо' };
+  if (!slots.textured && u.textured_glb) slots.textured = { url: u.textured_glb, stats: job.mesh_stats?.textured, job, label: 'PBR' };
+  return slots;
+}
+
+function updateStageDockButtons() {
+  for (const key of ['coarse', 'detail', 'redecode', 'textured']) {
+    const slot = state.meshSlots[key];
+    const btn = document.querySelector(`#meshSlotSwitch [data-slot="${key}"]`);
+    const meta = $(`slotMeta_${key}`);
+    if (btn) btn.disabled = !slot;
+    if (meta) {
+      if (!slot) meta.textContent = '—';
+      else if (key === 'textured') meta.textContent = `${fmtFaces(slot.stats?.faces)} ✓`;
+      else meta.textContent = fmtFaces(slot.stats?.faces);
+    }
+  }
+  for (const vKey of ['pbr_normal', 'pbr_highpoly']) {
+    const slot = state.meshSlots[vKey];
+    const btn = $(`slotBtn_${vKey}`);
+    const meta = $(`slotMeta_${vKey}`);
+    if (btn) {
+      btn.classList.toggle('hidden', !slot);
+      btn.disabled = !slot;
+    }
+    if (meta && slot) {
+      meta.textContent = vKey === 'pbr_normal' ? `${fmtFaces(slot.stats?.faces)} ★` : fmtFaces(slot.stats?.faces);
+    }
+  }
+}
+
+async function openUnifiedModel(model, preferSlotOrJobId = null) {
+  if (!model) return;
+  state.texCustomMeshUploaded = false;
+  state.texCustomImgUploaded = false;
+  let targetJob = null;
+  let preferSlot = null;
+
+  if (preferSlotOrJobId && ['coarse', 'detail', 'redecode', 'textured'].includes(preferSlotOrJobId)) {
+    preferSlot = preferSlotOrJobId;
+    const slotInfo = model.slots?.[preferSlot];
+    if (slotInfo?.job_id) targetJob = findJobById(slotInfo.job_id);
+  } else if (preferSlotOrJobId) {
+    targetJob = findJobById(preferSlotOrJobId);
+  }
+  if (!targetJob) targetJob = findJobById(model.cover_job_id) || model.versions?.[0];
+  if (targetJob) await openJob(targetJob, model, preferSlot);
+}
+
+async function openJob(job, model = null, preferSlot = null) {
+  if (!job) return;
+  state.currentJob = job;
+  const resolvedModel = model || findModelForJob(job.job_id);
+  updateVersionSwitcherBar(job, resolvedModel);
+
+  const u = job.urls || {};
+  state.meshSlots = buildSlotsFromModelAndJob(job, resolvedModel);
+  updateStageDockButtons();
+
+  let targetSlot = preferSlot;
+  if (!targetSlot) {
+    if (job.kind === 'tex' && state.meshSlots.pbr_normal) targetSlot = 'pbr_normal';
+    else if (job.kind === 'tex' && u.textured_glb) targetSlot = 'textured';
+    else if (job.mode === 'redecode' && u.detail_glb) targetSlot = 'redecode';
+    else if (job.mode === 'coarse_only' && u.coarse_glb) targetSlot = 'coarse';
+    else if (u.detail_glb) targetSlot = 'detail';
+    else if (u.coarse_glb) targetSlot = 'coarse';
+    else targetSlot = ['pbr_normal', 'textured', 'redecode', 'detail', 'coarse'].find(k => state.meshSlots[k]);
+  }
+
+  if (targetSlot && state.meshSlots[targetSlot]) {
+    let jobUrl = state.meshSlots[targetSlot].url;
+    let jobStats = state.meshSlots[targetSlot].stats;
+    if (targetSlot === 'textured') {
+      jobUrl = u.textured_glb || jobUrl;
+      jobStats = job.mesh_stats?.textured || jobStats;
+    } else if (targetSlot === 'coarse') {
+      jobUrl = u.coarse_glb || jobUrl;
+      jobStats = job.mesh_stats?.coarse || jobStats;
+    } else if (targetSlot === 'redecode') {
+      jobUrl = (job.mode === 'redecode' ? u.detail_glb : null) || jobUrl;
+      jobStats = (job.mode === 'redecode' ? job.mesh_stats?.detail : null) || jobStats;
+    } else if (targetSlot === 'detail') {
+      jobUrl = (job.mode !== 'redecode' ? u.detail_glb : null) || jobUrl;
+      jobStats = (job.mode !== 'redecode' ? job.mesh_stats?.detail : null) || jobStats;
+    }
+
+    state.activeSlot = targetSlot;
+    document.querySelectorAll('#meshSlotSwitch [data-slot]').forEach(b => b.classList.toggle('active-pill', b.dataset.slot === targetSlot));
+    await loadPrimaryMesh(jobUrl, `${roleLabel(targetSlot)}`, jobStats);
+    if (state.splitEnabled) await loadSecondaryComparison();
+  }
+
+  if (job.repro) $('reproBox').textContent = job.repro;
+  renderDrawerPreviews(job);
+  renderDrawerParams(job);
+  syncContextualStagesWithActiveModel();
+  renderRightAssetRail();
+}
+
+function renderDrawerPreviews(job) {
+  const u = job.urls || {};
+  const pv = $('dtab-previews');
+  pv.innerHTML = '';
+  const imgs = [
+    ['3D Обложка', u.thumb],
+    ['2×3 Сравнение методов', u.macro_comparison_sheet],
+    ['PBR 4 ракурса', u.pbr_sheet],
+    ['Clay 4 ракурса', u.clay_sheet],
+    ['Референс', u.input_image],
+    ['4K Normal Map', u.baked_normal],
+    ['6-view Albedo', u.albedo_sheet],
+    ['6-view Material', u.material_sheet],
+    ['UV Albedo', u.baked_albedo],
+    ['UV Met/Rough', u.baked_mr],
+    ['Roughness', u.baked_roughness],
+    ['Metallic', u.baked_metallic],
+    ['DEF Маска', u.def_observed_mask],
+  ];
+  for (const [label, url] of imgs) {
+    if (!url) continue;
+    const tile = document.createElement('div');
+    tile.className = 'preview-tile';
+    tile.innerHTML = `<img src="${escHtml(url)}" alt="${escHtml(label)}" onclick="window.open('${escHtml(url)}','_blank')" /><span>${escHtml(label)}</span>`;
+    pv.appendChild(tile);
+  }
+  if (!pv.childElementCount) pv.innerHTML = '<div class="hint">Для этой версии нет 2D-карт.</div>';
+}
+
+function renderDrawerParams(job) {
+  const el = $('dtab-params');
+  if (!el) return;
+  const p = job.params || {};
+  const def = job.kind === 'tex' ? (state.bootstrap?.defaults_tex || {}) : (state.bootstrap?.defaults_geo || {});
+  const entries = Object.entries(p).map(([k, v]) => {
+    const valStr = typeof v === 'object' ? JSON.stringify(v) : String(v);
+    const isDiff = def[k] !== undefined && JSON.stringify(def[k]) !== JSON.stringify(v);
+    return `<div class="param-kv ${isDiff ? 'diff' : ''}"><div class="pk">${escHtml(k)}</div><div class="pv">${escHtml(valStr)}</div></div>`;
+  }).join('');
+
+  const texStatsHtml = job.tex_stats ? `
+    <div style="margin-bottom:10px">
+      <div style="font-weight:700;font-size:11.5px;margin-bottom:5px">UV &amp; DEF Диагностика</div>
+      <div class="param-kv-grid">
+        ${Object.entries(job.tex_stats).map(([k, v]) => `<div class="param-kv"><div class="pk">${escHtml(k)}</div><div class="pv">${escHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</div></div>`).join('')}
+      </div>
+    </div>` : '';
+
+  const peakVram = job.gpu?.peak_vram_gb ?? job.gpu?.peak_allocated_gb ?? job.gpu?.peak_reserved_gb;
+  el.innerHTML = `
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px">
+      <span class="badge badge-info">${escHtml(job.job_id)}</span>
+      ${job.timings?.total ? `<span class="badge badge-ok">Время: ${job.timings.total}с</span>` : ''}
+      ${peakVram !== undefined && peakVram !== null ? `<span class="badge badge-hidden">Пик VRAM: ${peakVram} GB</span>` : ''}
+    </div>
+    ${texStatsHtml}
+    <div class="param-kv-grid">${entries}</div>`;
+}
+
+async function switchMeshSlot(slot) {
+  const item = state.meshSlots[slot];
+  if (!item) return;
+  state.activeSlot = slot;
+  document.querySelectorAll('#meshSlotSwitch [data-slot]').forEach(b => b.classList.toggle('active-pill', b.dataset.slot === slot));
+  if (item.job && item.job.job_id !== state.currentJob?.job_id) {
+    state.currentJob = item.job;
+    updateVersionSwitcherBar(item.job, state.currentModel);
+    renderDrawerPreviews(item.job);
+    renderDrawerParams(item.job);
+    if (item.job.repro) $('reproBox').textContent = item.job.repro;
+  }
+  await loadPrimaryMesh(item.url, item.label || slot.toUpperCase(), item.stats);
+  syncContextualStagesWithActiveModel();
+  if (state.splitEnabled) await loadSecondaryComparison();
+}
+
+async function toggleSplitCompare() {
+  state.splitEnabled = !state.splitEnabled;
+  $('btnSplitCompare').classList.toggle('active-pill', state.splitEnabled);
+  $('vbarCompareBSelect').classList.toggle('hidden', !state.splitEnabled);
+  $('lblPrimary').classList.toggle('hidden', !state.splitEnabled);
+  state.viewer.setSplit(state.splitEnabled);
+  if (state.splitEnabled) await loadSecondaryComparison();
+}
+
+async function loadSecondaryComparison() {
+  if (state.compareB) {
+    $('lblSecondary').textContent = `B · ${state.compareB.label}`;
+    await state.viewer.secondary.loadUrl(state.compareB.url);
+    return;
+  }
+  const altOrder = state.activeSlot === 'textured' ? ['detail', 'redecode', 'coarse']
+    : state.activeSlot === 'detail' ? ['textured', 'redecode', 'coarse']
+    : state.activeSlot === 'redecode' ? ['textured', 'detail', 'coarse']
+    : ['detail', 'textured', 'redecode'];
+  const altKey = altOrder.find(k => state.meshSlots[k]);
+  if (!altKey) {
+    $('lblSecondary').textContent = 'B · Нет 2-й стадии';
+    state.viewer.secondary.clearModel();
+    return;
+  }
+  $('lblSecondary').textContent = `B · ${state.meshSlots[altKey].label}`;
+  await state.viewer.secondary.loadUrl(state.meshSlots[altKey].url);
+}
+
+async function saveCurrent3DPreview() {
+  const job = state.currentJob;
+  if (!job) return toast('Сначала выберите модель', 'err');
+  try {
+    $('btnSave3DPreview').disabled = true;
+    const blob = await state.viewer.captureSnapshot(512);
+    const fd = new FormData();
+    fd.append('file', blob, `${job.job_id}_preview.png`);
+    const res = await api(`/api/library/items/${job.job_id}/thumbnail`, { method: 'POST', body: fd });
+    if (res.item) state.currentJob = res.item;
+    await Promise.all([refreshModelsData(), refreshJobs()]);
+    renderRightAssetRail();
+    if (state.workspace === 'library') await refreshLibrary();
+    toast('Текущий 3D-ракурс сохранён как обложка модели!', 'ok');
+  } catch (e) {
+    toast(`Ошибка сохранения превью: ${e.message}`, 'err');
+  } finally {
+    $('btnSave3DPreview').disabled = false;
+  }
+}
+
+// ==================== LIBRARY HELPERS & FULL GALLERY ====================
+function roleLabel(role) {
+  const map = {
+    coarse: 'Coarse',
+    detail: 'Detail',
+    redecode: 'Ретопо',
+    textured: 'PBR',
+    rebake_def: 'Re-bake',
+    full: 'Detail',
+    coarse_only: 'Coarse',
+    detail_from_coarse: 'Detail',
+    detail_from_coarse_latents: 'Re-anchor',
+    rediffuse_tex: 'Re-diffuse',
+    geo: 'Geo',
+    tex: 'PBR',
+  };
+  return map[role] || role || 'Run';
+}
+
+function thumbBadgeLabel(source) {
+  if (source === 'viewer_snapshot') return '3D Снимок';
+  if (source === 'pbr_sheet_34') return 'PBR 3D';
+  if (source === 'clay_sheet_34') return 'Clay 3D';
+  if (source === 'blender_render') return '3D Рендер';
+  return '3D';
+}
+
+async function refreshModelsData() {
+  const data = await api('/api/library/models');
+  state.models = data.models || [];
+  state.projects = data.projects || state.projects;
+  state.testInputs = data.test_inputs || state.testInputs;
+  return data;
+}
+
+async function refreshJobs() {
+  try {
+    const data = await api('/api/jobs');
+    state.jobs = data.jobs || [];
+
+    const geoLatSel = $('geo_source_job_id');
+    const prevGeoVal = geoLatSel.value;
+    geoLatSel.innerHTML = '<option value="">— выберите запуск —</option>';
+    const texSrcSel = $('tex_source_job_id');
+    const prevTexVal = texSrcSel.value;
+    texSrcSel.innerHTML = '<option value="">— выберите запуск —</option>';
+
+    for (const j of state.jobs) {
+      if (j.has_coarse_latents || j.has_detail_latents) {
+        const o = document.createElement('option');
+        o.value = j.job_id;
+        o.textContent = `${j.title || j.job_id} (${j.has_detail_latents ? 'Detail .pt' : 'Coarse .pt'})`;
+        geoLatSel.appendChild(o);
+      }
+      if (j.kind === 'tex' && (j.has_sheets || j.has_tex_cache)) {
+        const o = document.createElement('option');
+        o.value = j.job_id;
+        o.textContent = `${j.title || j.job_id}${j.has_tex_cache ? ' [UV кэш]' : ''}`;
+        texSrcSel.appendChild(o);
+      }
+    }
+    if (prevGeoVal) geoLatSel.value = prevGeoVal;
+    if (prevTexVal) texSrcSel.value = prevTexVal;
+  } catch {}
+}
+
+function renderProjectsList() {
+  const dl = $('projectDatalist');
+  dl.innerHTML = state.projects.map(p => `<option value="${escHtml(p.slug)}"></option>`).join('');
+
+  const totalCount = state.projects.reduce((acc, p) => acc + p.count, 0);
+  const rows = [
+    `<div class="lib-proj-item ${state.libProject === '__all__' ? 'active' : ''}" data-proj="__all__"><span>Все проекты</span><span class="hint">${totalCount}</span></div>`,
+    ...state.projects.map(p =>
+      `<div class="lib-proj-item ${state.libProject === p.slug ? 'active' : ''}" data-proj="${escHtml(p.slug)}" title="${p.size_mb} MB"><span>📁 ${escHtml(p.slug)}</span><span class="hint">${p.count}</span></div>`
+    ),
+  ];
+  $('libProjectList').innerHTML = rows.join('');
+  $('libProjectList').querySelectorAll('[data-proj]').forEach(el => {
+    el.addEventListener('click', () => {
+      state.libProject = el.dataset.proj;
+      renderProjectsList();
+      refreshLibrary();
+    });
+  });
+}
+
+async function refreshLibrary() {
+  const seq = ++state.libRefreshSeq;
+  if (state.libViewMode === 'flat') await refreshFlatLibrary(seq);
+  else await refreshUnifiedModelsLibrary(seq);
+}
+
+async function refreshUnifiedModelsLibrary(seq = ++state.libRefreshSeq) {
+  const qs = new URLSearchParams({
+    project: state.libProject === '__all__' ? '' : state.libProject,
+    q: $('libSearch').value,
+    kind: $('libFilterKind').value,
+    preset: $('libFilterPreset').value,
+    sort: $('libSort').value,
+    favorite_only: $('libFavOnly').checked ? 'true' : 'false',
+  });
+  const data = await api(`/api/library/models?${qs}`);
+  if (seq !== state.libRefreshSeq) return;
+  const models = data.models || [];
+  state.projects = data.projects || state.projects;
+  renderProjectsList();
+  renderLibTestInputs();
+
+  const totalVersions = models.reduce((a, m) => a + (m.version_count || (m.versions || []).length), 0);
+  $('libCountTxt').textContent = `${pluralRu(models.length, 'модель', 'модели', 'моделей')} (${pluralRu(totalVersions, 'версия', 'версии', 'версий')})`;
+
+  const grid = $('libItemsGrid');
+  if (!models.length) {
+    grid.innerHTML = '<div class="lib-empty"><b>Модели по заданному фильтру не найдены</b></div>';
+    return;
+  }
+
+  grid.innerHTML = models.map(m => {
+    const thumb = m.thumb_url || '';
+    const slots = m.slots || {};
+    const slotButtons = [
+      ['coarse', 'Coarse'],
+      ['detail', 'Detail'],
+      ['redecode', 'Ретопо'],
+      ['textured', 'PBR'],
+    ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
+      const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
+      return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-model-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
+    }).join('');
+
+    const stars = [1, 2, 3, 4, 5].map(n => `<span class="${(m.rating || 0) >= n ? 'on' : ''}" data-model-rate="${escHtml(m.model_id)}:${n}">★</span>`).join('');
+    const vCount = m.version_count || (m.versions || []).length;
+
+    return `<div class="lib-card">
+      <div class="lib-card-media">
+        ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(m.title)}" data-model-open="${escHtml(m.model_id)}" />` : '<span class="hint">нет превью</span>'}
+        <span class="lib-card-thumb-badge">${escHtml(thumbBadgeLabel(m.thumb_source))}</span>
+        <button class="lib-card-fav ${m.favorite ? 'on' : ''}" data-model-fav="${escHtml(m.model_id)}:${m.favorite ? 0 : 1}">${m.favorite ? '★' : '☆'}</button>
+      </div>
+      <div class="lib-card-body">
+        <div class="lib-card-title" data-model-inspect="${escHtml(m.model_id)}" title="${escHtml(m.title)}">${escHtml(m.title)}</div>
+        <div class="hint">📁 ${escHtml(m.project)} · ${pluralRu(vCount, 'версия', 'версии', 'версий')} · ${m.total_size_mb || 0} MB</div>
+        <div class="lib-card-slots">${slotButtons}</div>
+        <div class="lib-card-footer">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="lib-stars">${stars}</div>
+            <span class="hint">${escHtml((m.updated_at || '').slice(0, 16))}</span>
+          </div>
+          <div class="history-actions">
+            <button class="btn btn-sm btn-primary" data-model-open="${escHtml(m.model_id)}">Открыть в 3D</button>
+            <button class="btn btn-sm" data-model-ab="${escHtml(m.model_id)}">A/B</button>
+            <button class="btn btn-sm" data-model-inspect="${escHtml(m.model_id)}">Версии (${vCount})</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  grid.querySelectorAll('[data-model-open]').forEach(el => el.addEventListener('click', async () => {
+    const m = models.find(x => x.model_id === el.dataset.modelOpen) || state.models.find(x => x.model_id === el.dataset.modelOpen);
+    if (!m) return;
+    switchWorkspace('studio');
+    await openUnifiedModel(m);
+  }));
+  grid.querySelectorAll('[data-model-slot]').forEach(el => el.addEventListener('click', async () => {
+    const [mid, slot] = el.dataset.modelSlot.split(':');
+    const m = models.find(x => x.model_id === mid) || state.models.find(x => x.model_id === mid);
+    if (!m) return;
+    switchWorkspace('studio');
+    await openUnifiedModel(m, slot);
+  }));
+  grid.querySelectorAll('[data-model-ab]').forEach(el => el.addEventListener('click', async () => {
+    const m = models.find(x => x.model_id === el.dataset.modelAb) || state.models.find(x => x.model_id === el.dataset.modelAb);
+    if (!m) return;
+    const s = m.slots || {};
+    const primarySlot = s.textured ? 'textured' : (s.redecode ? 'redecode' : (s.detail ? 'detail' : 'coarse'));
+    const bSlot = ['detail', 'redecode', 'coarse', 'textured'].find(k => k !== primarySlot && s[k]?.url);
+    state.compareB = bSlot ? { url: s[bSlot].url, label: `${m.title} · ${roleLabel(bSlot)}` } : null;
+    switchWorkspace('studio');
+    await openUnifiedModel(m, primarySlot);
+    if (!state.splitEnabled) await toggleSplitCompare();
+    else await loadSecondaryComparison();
+  }));
+  grid.querySelectorAll('[data-model-inspect]').forEach(el => el.addEventListener('click', () => {
+    const m = models.find(x => x.model_id === el.dataset.modelInspect) || state.models.find(x => x.model_id === el.dataset.modelInspect);
+    if (m) openModelInspector(m);
+  }));
+  grid.querySelectorAll('[data-model-fav]').forEach(el => el.addEventListener('click', async () => {
+    const [mid, val] = el.dataset.modelFav.split(':');
+    await patchModelMeta(mid, { favorite: val === '1' });
+    await refreshModelsData();
+    renderRightAssetRail();
+    refreshLibrary();
+  }));
+  grid.querySelectorAll('[data-model-rate]').forEach(el => el.addEventListener('click', async () => {
+    const [mid, r] = el.dataset.modelRate.split(':');
+    await patchModelMeta(mid, { rating: Number(r) });
+    await refreshModelsData();
+    refreshLibrary();
+  }));
+}
+
+async function patchModelMeta(modelId, updates) {
+  await api(`/api/library/models/${encodeURIComponent(modelId)}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(updates),
+  });
+}
+
+async function refreshFlatLibrary(seq = ++state.libRefreshSeq) {
+  const qs = new URLSearchParams({
+    project: state.libProject,
+    q: $('libSearch').value,
+    kind: $('libFilterKind').value,
+    preset: $('libFilterPreset').value,
+    sort: $('libSort').value,
+    favorite_only: $('libFavOnly').checked ? 'true' : 'false',
+  });
+  const data = await api(`/api/library/items?${qs}`);
+  if (seq !== state.libRefreshSeq) return;
+  const items = data.items || [];
+  $('libCountTxt').textContent = pluralRu(items.length, 'запуск', 'запуска', 'запусков');
+  const grid = $('libItemsGrid');
+  if (!items.length) {
+    grid.innerHTML = '<div class="lib-empty"><b>Запуски не найдены</b></div>';
+    return;
+  }
+
+  grid.innerHTML = items.map(j => {
+    const thumb = j.urls?.thumb || j.urls?.canvas_preview || j.urls?.input_image || '';
+    const ms = j.mesh_stats?.detail || j.mesh_stats?.textured || j.mesh_stats?.coarse || {};
+    const stars = [1, 2, 3, 4, 5].map(n => `<span class="${(j.rating || 0) >= n ? 'on' : ''}" data-rate="${j.job_id}:${n}">★</span>`).join('');
+    return `<div class="lib-card">
+      <div class="lib-card-media">
+        ${thumb ? `<img src="${escHtml(thumb)}" data-open="${escHtml(j.job_id)}" />` : ''}
+        <span class="lib-card-thumb-badge">${escHtml(thumbBadgeLabel(j.thumb_source))}</span>
+        <button class="lib-card-fav ${j.favorite ? 'on' : ''}" data-fav="${escHtml(j.job_id)}:${j.favorite ? 0 : 1}">${j.favorite ? '★' : '☆'}</button>
+      </div>
+      <div class="lib-card-body">
+        <div class="lib-card-title" data-open="${escHtml(j.job_id)}">${escHtml(j.title || j.job_id)}</div>
+        <div class="hint">📁 ${escHtml(j.project)} · ${escHtml(j.kind.toUpperCase())} · ${fmtFaces(ms.faces)} △${j.timings?.total ? ` · ${j.timings.total}с` : ''}</div>
+        <div class="lib-card-footer">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div class="lib-stars">${stars}</div>
+            <span class="hint">${escHtml((j.created_at || '').slice(0, 16))}</span>
+          </div>
+          <div class="history-actions">
+            <button class="btn btn-sm btn-primary" data-open="${escHtml(j.job_id)}">3D</button>
+            <button class="btn btn-sm" data-cmp-b="${escHtml(j.job_id)}">A/B</button>
+            <button class="btn btn-sm" data-edit="${escHtml(j.job_id)}">✎</button>
+            <a class="btn btn-sm" href="/api/library/items/${escHtml(j.job_id)}/zip" style="text-decoration:none">ZIP</a>
+            <button class="btn btn-sm" data-folder="${escHtml(j.job_id)}">📂</button>
+            <button class="btn btn-sm btn-danger" data-del="${escHtml(j.job_id)}">✕</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }).join('');
+
+  grid.querySelectorAll('[data-open]').forEach(el => el.addEventListener('click', async () => {
+    const j = items.find(x => x.job_id === el.dataset.open);
+    if (!j) return;
+    switchWorkspace('studio');
+    await openJob(j, findModelForJob(j.job_id));
+  }));
+  grid.querySelectorAll('[data-cmp-b]').forEach(el => el.addEventListener('click', async () => {
+    const j = items.find(x => x.job_id === el.dataset.cmpB);
+    const url = j?.urls?.textured_glb || j?.urls?.detail_glb || j?.urls?.coarse_glb;
+    if (!url) return toast('Нет GLB', 'err');
+    state.compareB = { url, label: j.title || j.job_id };
+    switchWorkspace('studio');
+    if (!state.splitEnabled) await toggleSplitCompare();
+    else await loadSecondaryComparison();
+  }));
+  grid.querySelectorAll('[data-fav]').forEach(el => el.addEventListener('click', async () => {
+    const [id, v] = el.dataset.fav.split(':');
+    await api(`/api/library/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ favorite: v === '1' }) });
+    refreshLibrary();
+  }));
+  grid.querySelectorAll('[data-rate]').forEach(el => el.addEventListener('click', async () => {
+    const [id, r] = el.dataset.rate.split(':');
+    await api(`/api/library/items/${id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ rating: Number(r) }) });
+    refreshLibrary();
+  }));
+  grid.querySelectorAll('[data-edit]').forEach(el => el.addEventListener('click', () => openEditModal(items.find(x => x.job_id === el.dataset.edit))));
+  grid.querySelectorAll('[data-folder]').forEach(el => el.addEventListener('click', () => {
+    const j = items.find(x => x.job_id === el.dataset.folder);
+    api('/api/open_folder', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ path: j.folder_path }) });
+  }));
+  grid.querySelectorAll('[data-del]').forEach(el => el.addEventListener('click', async () => {
+    await api(`/api/library/items/${el.dataset.del}`, { method: 'DELETE' });
+    await Promise.all([refreshLibrary(), refreshJobs(), refreshModelsData()]);
+    renderRightAssetRail();
+  }));
+}
+
+function openEditModal(j) {
+  if (!j) return;
+  $('editJobId').value = j.job_id;
+  $('editTitle').value = j.title || '';
+  $('editProject').value = j.project || 'default';
+  $('editTags').value = (j.tags || []).join(', ');
+  $('editNotes').value = j.notes || '';
+  $('libEditModal').classList.remove('hidden');
+}
+
+// ==================== MODEL INSPECTOR MODAL ====================
+function openModelInspector(model, selectJobId = null) {
+  state.inspectorModel = model;
+  const versions = model.versions || [];
+  const selected = versions.find(v => v.job_id === selectJobId)
+    || versions.find(v => v.job_id === model.cover_job_id)
+    || versions[0];
+  state.inspectorJobId = selected?.job_id || null;
+
+  $('inspProject').textContent = model.project || 'default';
+  $('inspTitle').textContent = model.title || model.model_id;
+  $('inspMetaSummary').textContent = `${pluralRu(versions.length, 'версия', 'версии', 'версий')} · ${model.total_size_mb || 0} MB`;
+
+  const listEl = $('inspVersionList');
+  listEl.innerHTML = versions.map(v => {
+    const ms = v.mesh_stats?.textured || v.mesh_stats?.detail || v.mesh_stats?.coarse || {};
+    const thumb = v.thumb_url || v.urls?.thumb || v.urls?.canvas_preview || v.urls?.input_image || '';
+    const active = v.job_id === state.inspectorJobId;
+    return `<div class="version-node ${active ? 'active' : ''}" data-insp-ver="${escHtml(v.job_id)}">
+      ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(v.job_id)}" />` : '<div style="width:52px;height:52px;background:#080b12;border-radius:6px"></div>'}
+      <div style="min-width:0;flex:1">
+        <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap">
+          <span class="badge ${v.kind === 'tex' ? 'badge-ok' : 'badge-info'}">${escHtml(roleLabel(v.stage_role || v.mode))}</span>
+          ${v.preset ? `<span class="badge badge-muted">${escHtml(v.preset)}</span>` : ''}
+        </div>
+        <div style="font-weight:600;font-size:12px;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${escHtml(v.title || v.job_id)}</div>
+        <div class="hint">${fmtFaces(ms.faces)} △ · ${v.timings?.total ? `${v.timings.total}с · ` : ''}${escHtml((v.created_at || '').slice(0, 16))}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  listEl.querySelectorAll('[data-insp-ver]').forEach(el => {
+    el.addEventListener('click', () => openModelInspector(model, el.dataset.inspVer));
+  });
+
+  renderInspectorVersionDetail(model, selected);
+  $('modelInspectorModal').classList.remove('hidden');
+}
+
+function renderInspectorVersionDetail(model, v) {
+  const detail = $('inspVersionDetail');
+  if (!v) { detail.innerHTML = '<div class="hint">Нет данных.</div>'; return; }
+  const fullJob = findJobById(v.job_id) || v;
+  const u = fullJob.urls || v.urls || {};
+  const glbUrl = u.textured_glb || u.detail_glb || u.coarse_glb || u.primary_mesh;
+  const def = fullJob.kind === 'tex' ? (state.bootstrap?.defaults_tex || {}) : (state.bootstrap?.defaults_geo || {});
+  const params = fullJob.params || {};
+  const meshStats = fullJob.mesh_stats?.textured || fullJob.mesh_stats?.detail || fullJob.mesh_stats?.coarse || {};
+
+  const paramEntries = Object.entries(params).map(([k, val]) => {
+    const valStr = typeof val === 'object' ? JSON.stringify(val) : String(val);
+    const isDiff = def[k] !== undefined && JSON.stringify(def[k]) !== JSON.stringify(val);
+    return `<div class="param-kv ${isDiff ? 'diff' : ''}"><div class="pk">${escHtml(k)}</div><div class="pv">${escHtml(valStr)}</div></div>`;
+  }).join('');
+
+  detail.innerHTML = `
+    <div class="studio-block" style="flex-direction:row;justify-content:space-between;align-items:center;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:700;font-size:13px">${escHtml(fullJob.title || fullJob.job_id)}</div>
+        <div class="hint" style="font-family:var(--mono)">${escHtml(fullJob.job_id)}</div>
+      </div>
+      <div class="history-actions">
+        ${glbUrl ? `<button class="btn btn-sm btn-primary" id="ivLoad3D">На 3D-сцену</button>` : ''}
+        ${glbUrl ? `<button class="btn btn-sm" id="ivSetB">В окно B</button>` : ''}
+        ${glbUrl ? `<a class="btn btn-sm" href="${escHtml(glbUrl)}" download style="text-decoration:none">⬇ GLB</a>` : ''}
+        <button class="btn btn-sm" id="ivEditMeta">✎ Имя/теги</button>
+        <a class="btn btn-sm" href="/api/library/items/${escHtml(fullJob.job_id)}/zip" style="text-decoration:none">ZIP</a>
+        <button class="btn btn-sm btn-danger" id="ivDelete">Удалить</button>
+      </div>
+    </div>
+    <div class="param-kv-grid">
+      ${fullJob.timings?.total !== undefined ? `<div class="param-kv"><div class="pk">Время</div><div class="pv">${fullJob.timings.total} с</div></div>` : ''}
+      ${meshStats.faces !== undefined ? `<div class="param-kv"><div class="pk">Грани / Вершины</div><div class="pv">${Number(meshStats.faces).toLocaleString()} / ${Number(meshStats.vertices || 0).toLocaleString()}</div></div>` : ''}
+      ${meshStats.watertight !== undefined ? `<div class="param-kv"><div class="pk">Watertight</div><div class="pv">${meshStats.watertight ? 'YES' : 'NO'}</div></div>` : ''}
+    </div>
+    <div>
+      <div style="font-weight:700;font-size:11.5px;margin-bottom:6px">Параметры запуска (бирюзовым выделены отличия от базовых)</div>
+      <div class="param-kv-grid" style="max-height:320px;overflow-y:auto">${paramEntries}</div>
+    </div>`;
+
+  $('ivLoad3D')?.addEventListener('click', async () => {
+    $('modelInspectorModal').classList.add('hidden');
+    switchWorkspace('studio');
+    await openJob(fullJob, model);
+  });
+  $('ivSetB')?.addEventListener('click', async () => {
+    state.compareB = { url: glbUrl, label: `${fullJob.title || fullJob.job_id}` };
+    $('modelInspectorModal').classList.add('hidden');
+    switchWorkspace('studio');
+    if (!state.splitEnabled) await toggleSplitCompare();
+    else await loadSecondaryComparison();
+  });
+  $('ivEditMeta')?.addEventListener('click', () => openEditModal(fullJob));
+  $('ivDelete')?.addEventListener('click', async () => {
+    await api(`/api/library/items/${fullJob.job_id}`, { method: 'DELETE' });
+    toast(`Удалено: ${fullJob.job_id}`, 'info');
+    await Promise.all([refreshLibrary(), refreshJobs(), refreshModelsData()]);
+    renderRightAssetRail();
+    const upd = state.models.find(x => x.model_id === model.model_id);
+    if (upd && upd.versions?.length) openModelInspector(upd);
+    else $('modelInspectorModal').classList.add('hidden');
+  });
+}
+
+// ==================== SYSTEM, AUDIT & TELEMETRY ====================
+async function saveSettings() {
+  try {
+    const res = await api('/api/settings', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(readSettingsUI()),
+    });
+    renderModelsStatus(res.models);
+    toast('Настройки сохранены', 'ok');
+  } catch (e) { toast(e.message, 'err'); }
+}
+
+function updateHfBadge(present) {
+  const b = $('hfTokenBadge');
+  b.textContent = present ? 'АВТОРИЗОВАН' : 'НЕТ ТОКЕНА';
+  b.className = `badge ${present ? 'badge-ok' : 'badge-err'}`;
+}
+
+function renderDrives(drives) {
+  $('driveBars').innerHTML = (drives || []).map(d => {
+    const used = Math.max(0, d.total_gb - d.free_gb);
+    const pct = d.total_gb ? Math.round((used / d.total_gb) * 100) : 0;
+    const cls = d.free_gb < 20 ? 'err' : (d.free_gb < 45 ? 'warn' : '');
+    return `<div class="drive-bar-row">
+      <b>${escHtml(d.drive)}</b>
+      <div class="meter-bar" style="width:100%"><div class="meter-fill ${cls}" style="width:${pct}%"></div></div>
+      <span style="text-align:right;font-family:var(--mono);font-size:10.5px">${d.free_gb} GB своб.</span>
+    </div>`;
+  }).join('');
+}
+
+function renderModelsStatus(models) {
+  const wrap = $('modelsList');
+  wrap.innerHTML = '';
+  for (const [key, m] of Object.entries(models || {})) {
+    const row = document.createElement('div');
+    row.className = 'model-row';
+    row.innerHTML = `
+      <div class="model-head">
+        <div>
+          <b>${escHtml(m.label)}</b>
+          <span class="badge ${m.downloaded ? 'badge-ok' : 'badge-info'}">${m.downloaded ? `ГОТОВО (${m.local_size_gb} GiB)` : `${m.size_gb} GiB`}</span>
+        </div>
+        <div style="display:flex;gap:5px">
+          <a class="btn btn-xs" href="${escHtml(m.url)}" target="_blank" style="text-decoration:none">HF ↗</a>
+          <button class="btn btn-xs btn-primary" data-dl="${escHtml(key)}">${m.downloaded ? 'Проверить' : 'Скачать'}</button>
+        </div>
+      </div>
+      <div class="hint">${escHtml(m.description)}</div>
+      <div class="hint" style="font-family:var(--mono)">${escHtml(m.local_dir)}</div>`;
+    wrap.appendChild(row);
+  }
+  wrap.querySelectorAll('[data-dl]').forEach(b => b.addEventListener('click', async () => {
+    try {
+      const r = await api('/api/hf/download', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: b.dataset.dl }) });
+      toast(`Загрузка -> ${r.target_dir}`);
+    } catch (e) { toast(e.message, 'err'); }
+  }));
+}
+
+function renderAuditTable(items, query, statusFilter) {
+  const q = (query || '').trim().toLowerCase();
+  const st = (statusFilter || '').trim();
+  const filtered = (items || []).filter(it => {
+    if (st && (it.status || 'integrated') !== st) return false;
+    if (q && !`${it.category} ${it.name} ${it.where} ${it.default} ${it.impact}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  $('auditTbody').innerHTML = filtered.map(it => {
+    const s = it.status || 'integrated';
+    const sCls = s === 'integrated' ? 'badge-ok' : (s === 'runtime_config' ? 'badge-info' : 'badge-muted');
+    return `<tr>
+      <td><span class="badge badge-muted">${escHtml(it.category)}</span></td>
+      <td><code>${escHtml(it.name)}</code></td>
+      <td><span class="badge ${sCls}">${escHtml(s)}</span></td>
+      <td style="font-family:var(--mono);font-size:10.5px;color:var(--text-dim)">${escHtml(it.where)}</td>
+      <td style="font-family:var(--mono);font-size:11px">${escHtml(it.default)}</td>
+      <td>${escHtml(it.impact)}</td>
+    </tr>`;
+  }).join('');
+}
+
+function buildCurlSnippet() {
+  return `# 1. Пресеты и возможности
+curl -s http://127.0.0.1:7868/api/capabilities
+curl -s http://127.0.0.1:7868/api/presets
+
+# 2. Генерация 3D геометрии
+curl -s -X POST http://127.0.0.1:7868/api/geo/run -H "Content-Type: application/json" \\
+  -d '{"preset":"for_texture_100k","test_input_slug":"space_orc_head","project":"space_orc_head"}'
+
+# 3. Статус задачи и база моделей
+curl -s http://127.0.0.1:7868/api/library/items/<JOB_ID>
+curl -s http://127.0.0.1:7868/api/library/models`;
+}
+
+function buildPythonSnippet() {
+  return `import requests
+BASE = "http://127.0.0.1:7868"
+res = requests.post(f"{BASE}/api/geo/run", json={
+    "preset": "for_texture_100k",
+    "test_input_slug": "space_orc_head",
+    "project": "space_orc_head",
+}).json()
+job_id = res["job_id"]
+tex = requests.post(f"{BASE}/api/tex/run", json={
+    "preset": "tex_ultra_4k",
+    "source_job_id": job_id,
+    "project": "space_orc_head",
+}).json()`;
+}
+
+async function loadAgentInfo() {
+  try { state.capabilities = await api('/api/capabilities'); } catch { state.capabilities = {}; }
+  try { state.presetsCatalog = await api('/api/presets'); } catch { state.presetsCatalog = {}; }
+  const geoPresets = state.presetsCatalog.presets_geo || state.bootstrap?.presets_geo || {};
+  const texPresets = state.presetsCatalog.presets_tex || state.bootstrap?.presets_tex || {};
+  const targetUrl = state.capabilities?.service?.target_url || 'http://127.0.0.1:7868';
+
+  $('agentCapabilitiesSummary').innerHTML = `
+    <div><b>Адрес:</b> <code>${escHtml(targetUrl)}</code> · <b>Geo пресетов:</b> ${Object.keys(geoPresets).length} · <b>Tex пресетов:</b> ${Object.keys(texPresets).length}</div>
+    <div style="margin-top:4px">Endpoints: <code>/api/capabilities</code> · <code>/api/presets</code> · <code>/api/agents.md</code> · <code>/api/library/models</code></div>`;
+
+  $('agentPresetsSummary').innerHTML = [
+    ...Object.entries(geoPresets).slice(0, 6).map(([k, v]) =>
+      `<div class="param-kv"><div class="pk">geo:${escHtml(k)}</div><div class="pv">${escHtml(v.target_faces || '')} · ${escHtml(v.est_time || v.estimated_time_rtx4090 || '')}</div></div>`
+    ),
+    ...Object.entries(texPresets).slice(0, 4).map(([k, v]) =>
+      `<div class="param-kv"><div class="pk">tex:${escHtml(k)}</div><div class="pv">${escHtml(v.uv_res ? `${v.uv_res} UV` : '')} · ${escHtml(v.est_time || v.estimated_time_rtx4090 || '')}</div></div>`
+    ),
+  ].join('');
+
+  $('agentSnippetsBox').textContent = `${buildCurlSnippet()}\n\n# Python:\n${buildPythonSnippet()}`;
+  $('agentModalBody').innerHTML = `
+    <div class="hint">${$('agentCapabilitiesSummary').innerHTML}</div>
+    <div class="param-kv-grid">${$('agentPresetsSummary').innerHTML}</div>
+    <pre class="code-box">${escHtml($('agentSnippetsBox').textContent)}</pre>`;
+}
+
+async function pollStatus() {
+  try {
+    const s = await api('/api/status');
+    if (s.gpu?.available) {
+      const used = s.gpu.mem_used_mb / 1024;
+      const tot = s.gpu.mem_total_mb / 1024;
+      const pct = Math.round((used / Math.max(tot, 1)) * 100);
+      $('vramTxt').textContent = `${used.toFixed(1)}/${tot.toFixed(0)}G`;
+      const vb = $('vramBar');
+      vb.style.width = `${pct}%`;
+      vb.className = `meter-fill ${pct > 90 ? 'err' : pct > 75 ? 'warn' : ''}`;
+    }
+    if (s.ram) {
+      $('ramTxt').textContent = `${s.ram.used_gb}/${s.ram.total_gb}G`;
+      const rb = $('ramBar');
+      rb.style.width = `${s.ram.pct}%`;
+      rb.className = `meter-fill ${s.ram.pct > 90 ? 'err' : s.ram.pct > 75 ? 'warn' : ''}`;
+    }
+    const dot = $('workerDot');
+    const txt = $('workerTxt');
+    if (s.worker.busy) {
+      dot.className = 'status-dot busy';
+      txt.textContent = s.worker.current_job?.kind === 'tex' ? 'Texturing...' : 'Generating...';
+    } else if (s.worker.alive) {
+      dot.className = 'status-dot ok';
+      txt.textContent = s.worker.models_loaded.geo ? 'Geo warm' : (s.worker.models_loaded.tex ? 'Tex warm' : 'Ready');
+    } else {
+      dot.className = 'status-dot';
+      txt.textContent = 'Idle';
+    }
+    renderDrives(s.drives);
+    updateHfBadge(s.hf_token_present);
+  } catch {}
+}
+
+init().catch(e => {
+  console.error(e);
+  toast(`Ошибка запуска UI: ${e.message}`, 'err');
+});

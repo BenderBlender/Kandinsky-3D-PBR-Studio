@@ -1,0 +1,9 @@
+# Studio UI, Offline Library, High-Poly PBR Baker & Tests dependencies
+# (Install on top of Kandinsky3D/requirements.txt)
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+psutil>=6.0.0
+scipy>=1.14.0
+opencv-python-headless>=4.10.0
+pillow>=10.0.0

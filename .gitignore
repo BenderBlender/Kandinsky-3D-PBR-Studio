@@ -1,0 +1,34 @@
+# Python & virtual environments
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# Temp, compiler & model caches (all pinned off C:)
+.tmp/
+.cache/
+
+# Local weights, large generated assets & user projects
+models/
+library/
+outputs/
+uploads/
+_References/
+
+# Machine-local studio settings (copy from studio_settings.example.json or configure via UI)
+studio_settings.json
+
+# Large binary weights / checkpoints
+*.pt
+*.pth
+*.safetensors
+*.ckpt
+*.bin
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
