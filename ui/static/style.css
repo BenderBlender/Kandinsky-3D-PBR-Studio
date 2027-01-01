@@ -268,13 +268,81 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
 .sample-chip:hover { border-color: var(--accent); color: #fff; background: var(--bg-card-hi); }
 .sample-chip img { width: 20px; height: 20px; border-radius: 50%; object-fit: cover; background: #141926; }
 
-/* Visual Preset Tiles (Tripo style 2x3 cards) */
+/* Visual Preset Tiles (Tripo style 2x2 / 2x3 cards) */
 .preset-tile-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
 }
+.preset-tile-grid.preset-tile-3col {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.supertex-highlight-block {
+  border-color: rgba(45, 212, 191, 0.34);
+  background: linear-gradient(160deg, rgba(20, 25, 38, 0.96), rgba(13, 32, 36, 0.55));
+}
+.ultratex-banner-block {
+  border-color: rgba(168, 85, 247, 0.42);
+  background: linear-gradient(155deg, rgba(24, 18, 42, 0.92), rgba(15, 23, 42, 0.88));
+}
+.badge-ultratex {
+  background: rgba(168, 85, 247, 0.18);
+  color: #e9d5ff;
+  border: 1px solid rgba(168, 85, 247, 0.48);
+}
+.turnaround-3grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  margin-top: 2px;
+}
+.mini-side-dz {
+  position: relative;
+  height: 82px;
+  border: 1.5px dashed rgba(168, 85, 247, 0.36);
+  border-radius: 8px;
+  background: #0a0e17;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color 0.15s;
+}
+.mini-side-dz:hover, .mini-side-dz.dragover {
+  border-color: #c084fc;
+}
+.mini-side-dz img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.msd-tag {
+  position: absolute;
+  top: 3px;
+  left: 4px;
+  z-index: 2;
+  font-size: 9px;
+  font-weight: 700;
+  font-family: var(--mono);
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: rgba(7, 9, 15, 0.82);
+  color: #e9d5ff;
+}
+.msd-hint {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.btn.btn-cta.btn-cta-ultratex {
+  background: linear-gradient(135deg, #9333ea 0%, #6366f1 52%, #0ea5e9 100%);
+  border-color: rgba(216, 180, 254, 0.58);
+  box-shadow: 0 6px 22px rgba(147, 51, 234, 0.32);
+}
 .preset-tile {
+  min-width: 0;
+  overflow: hidden;
   background: var(--bg-input);
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -292,12 +360,16 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
   border-color: var(--accent);
   box-shadow: 0 0 0 1px rgba(45, 212, 191, 0.25);
 }
-.pt-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-.pt-name { font-weight: 700; font-size: 11.5px; color: #fff; }
+.pt-top { display: flex; align-items: center; justify-content: space-between; gap: 4px; min-width: 0; }
+.pt-name {
+  font-weight: 700; font-size: 11.5px; color: #fff;
+  min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .pt-tag {
+  flex-shrink: 0;
   font-family: var(--mono); font-size: 9.5px; font-weight: 700;
   color: var(--accent); background: rgba(45, 212, 191, 0.12);
-  padding: 1px 5px; border-radius: 4px;
+  padding: 1px 5px; border-radius: 4px; white-space: nowrap;
 }
 .pt-sub { font-size: 10px; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
@@ -984,6 +1056,8 @@ details.sec[open] > summary { border-bottom: 1px solid var(--border); }
 }
 .slot-chip:hover { border-color: var(--accent); color: #fff; }
 .slot-chip.has-pbr { border-color: rgba(34, 197, 94, 0.42); color: #86efac; background: rgba(34, 197, 94, 0.09); }
+.slot-chip.has-supertex { border-color: rgba(45, 212, 191, 0.55); color: #99f6e4; background: rgba(45, 212, 191, 0.14); }
+.slot-chip.has-ultratex { border-color: rgba(192, 132, 252, 0.58); color: #f3e8ff; background: rgba(147, 51, 234, 0.2); }
 .slot-chip.has-norm { border-color: rgba(245, 158, 11, 0.52); color: #fde68a; background: rgba(245, 158, 11, 0.13); }
 .slot-chip.has-hp { border-color: rgba(168, 85, 247, 0.52); color: #e9d5ff; background: rgba(168, 85, 247, 0.14); }
 .slot-chip.has-geo { border-color: rgba(56, 189, 248, 0.35); color: #bae6fd; background: rgba(56, 189, 248, 0.08); }

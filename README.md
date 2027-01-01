@@ -9,7 +9,8 @@
 [![GPU Target](https://img.shields.io/badge/GPU-RTX%204090%20(24%20GB%20VRAM)-76b900?style=for-the-badge&logo=nvidia&logoColor=white)](#инженерная-стабилизация-windows--rtx-4090)
 [![3D Viewport](https://img.shields.io/badge/Viewport-Three.js%200.170%20%2B%20GTAO%20%2B%20AgX-2dd4bf?style=for-the-badge)](#профессиональный-офлайн-3d-вьюер-threejs-01700)
 [![High-Poly PBR](https://img.shields.io/badge/High--Poly%20PBR-4K%20Normal%20%2B%201.5M%20UV-f59e0b?style=for-the-badge)](#главная-инновация-high-poly-pbr-enhancement-engine)
-[![Tests](https://img.shields.io/badge/Tests-28%2F28%20Passing-10b981?style=for-the-badge)](#проверка-и-автотесты)
+[![Release](https://img.shields.io/badge/Release-v4.0%20Dual--Engine-8b5cf6?style=for-the-badge)](docs/RELEASE_v4.0.md)
+[![Tests](https://img.shields.io/badge/Tests-40%20tests-10b981?style=for-the-badge)](#проверка-и-автотесты)
 
 <br/>
 
@@ -18,6 +19,21 @@
 *Живой интерфейс **Kandinsky3D Studio**: активный слот `+4K Norm 125k ★` (`125 000 △`, `UV ✓`) с запечённым микрорельефом 1.5M скульпта и студийным GTAO/AgX-рендером прямо в браузере.*
 
 </div>
+
+---
+
+## 🆕 Новое в v4.0 — Dual-Engine 4K / 8K PBR
+
+<img src="docs/images/v4/v4_zombie_evolution.jpg" alt="Kandinsky3D Studio v4.0 — сравнение v3.x, SuperTex 4K и UltraTex FLUX.2 8K" width="100%"/>
+
+- **Два движка в одном окне:** `👑 SuperTex 4K` (улучшенный `Kandinsky3D-tex` v4.2) и автономный `⚡ UltraTex FLUX.2 9B FP8` (вкладка **3B**) — локально на чистом PyTorch, без ComfyUI и без WSL.
+- **5 новых пресетов и честный 8K UV (`8192 × 8192`):** от быстрого `ultratex_fast_1k` (`~45–75 с`) до `ultratex_ultra_8k` (`24.0M` текселей на `1.46M △` Orange Zombie).
+- **SuperTex 4K апгрейды:** `4x-UltraSharp` апскейл ракурсов, `SH9 De-lit` фотометрия, PBR-регуляризатор материалов, «Сторож низа» (CIE Lab) и «Цвет с исходника».
+- **4K Ambient Occlusion & Cavity + glTF:** 26-лучевой купол Фибоначчи (`~0.12 с`), лапласиан-кривизна, упаковка `ORM` и запись `occlusionTexture` в `.glb`.
+- **4-ракурсные референсы и осмотр 12 камер:** поддержка `Turnaround` (`side_image_paths`), лист `360° + Макро` в Blender CPU Cycles, лайтбокс с `200%` зумом и режим вьюера `Flat Color`.
+- **Надёжность:** VRAM-мьютекс для 24 GB GPU, кросс-джоб UV-кэш по `sha256`, исправление приоритета фронтального референса (`index 3`) и **12 новых автотестов** (`40` всего).
+
+➡ **Подробный буклет релиза с замерами, схемами и референсами:** [docs/RELEASE_v4.0.md](docs/RELEASE_v4.0.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
 
 ---
 
@@ -299,8 +315,9 @@ stop_studio.bat
 
 ## Проверка и автотесты
 
-Все 28 тестов из [`tests/`](tests/) изолированы в `.tmp/` и работают без загрузки весов нейросетей:
+Все 40 тест-методов из [`tests/`](tests/) изолированы в `.tmp/` (часть новых тестов в `test_supertex_and_ultratex.py` требует CUDA и локальных весов `~10.5 GB`):
 
+- [`tests/test_supertex_and_ultratex.py`](tests/test_supertex_and_ultratex.py) — 12 тестов для Dual-Engine v4.0 (`4x-UltraSharp`, SH9 de-lit, PBR-регуляризатор, TexVerse G-buffer, 4K AO/Cavity + `occlusionTexture`, VRAM-мьютекс, FP8/RoPE/SLA, `/api/ultratex/run`).
 - [`tests/test_highpoly_pbr.py`](tests/test_highpoly_pbr.py) — тест субмиллиметровых барицентриков (`L = 0.0005`), адаптивного `cKDTree`-переноса UV на крупных треугольниках, проверки знака тангентов Lengyel (`+1`/`-1`) на зеркальных UV-островах и e2e прогон запекания Normal Map + переноса UV.
 - [`tests/test_api_and_presets.py`](tests/test_api_and_presets.py) — e2e тесты FastAPI-эндпоинтов (`/api/bootstrap`, `/api/presets`, `/api/capabilities`, `/api/geo/run`, `/api/tex/run`, `rebake_def`, `rediffuse_tex`, загрузка 3D-превью).
 - [`tests/test_library_unified.py`](tests/test_library_unified.py) — проверка Union-Find группировки моделей, слотов и безопасного удаления версий.

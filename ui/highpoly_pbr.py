@@ -183,8 +183,11 @@ def export_pbr_glb_with_normals_and_tangents(
     mr_img: Image.Image,
     normal_img: Image.Image | None = None,
     tangents: np.ndarray | None = None,
+    *,
+    has_occlusion: bool = False,
+    occlusion_strength: float = 0.92,
 ) -> Path:
-    """Export binary glTF 2.0 `.glb` with exact custom welded `NORMAL` and optional `TANGENT` (`VEC4`)."""
+    """Export binary glTF 2.0 `.glb` with exact custom welded `NORMAL`, optional `TANGENT`, and optional `occlusionTexture`."""
     out_p = Path(out_path)
     out_p.parent.mkdir(parents=True, exist_ok=True)
 
@@ -273,6 +276,16 @@ def export_pbr_glb_with_normals_and_tangents(
             "max": [float(x) for x in tan_f32.max(axis=0)],
         })
         attrs["TANGENT"] = acc_idx
+
+    if has_occlusion and tree.get("materials"):
+        mat0 = tree["materials"][0]
+        mr_info = (mat0.get("pbrMetallicRoughness") or {}).get("metallicRoughnessTexture")
+        if isinstance(mr_info, dict) and "index" in mr_info:
+            mat0["occlusionTexture"] = {
+                "index": int(mr_info["index"]),
+                "texCoord": int(mr_info.get("texCoord", 0)),
+                "strength": round(float(np.clip(occlusion_strength, 0.0, 1.0)), 4),
+            }
 
     while len(bin_data) % 4 != 0:
         bin_data.append(0)
@@ -476,7 +489,6 @@ def fast_rasterize_uv_surface(
     bh = ymax - ymin + 1
 
     face_id_img = np.full((size, size), -1, dtype=np.int32)
-    bary_img = np.zeros((size, size, 3), dtype=np.float32)
 
     # Pre-allocated integer grid on CPU for the few large triangles (> 32x32 px)
     small_mask = (bw[act_idx] <= 32) & (bh[act_idx] <= 32)
@@ -484,11 +496,12 @@ def fast_rasterize_uv_surface(
     large_faces = act_idx[~small_mask]
 
     if device.type == "cuda" and len(small_faces) > 0:
-        face_flat_t = torch.full((size * size,), -1, device=device, dtype=torch.int32)
+        sent_max = 2_147_483_647
+        face_flat_t = torch.full((size * size,), sent_max, device=device, dtype=torch.int32)
         gy = torch.arange(32, device=device, dtype=torch.float64)[:, None]
         gx = torch.arange(32, device=device, dtype=torch.float64)[None, :]
 
-        chunk = 16_000
+        chunk = 4_096 if size >= 6144 else 16_000
         for st in range(0, len(small_faces), chunk):
             fi = small_faces[st : st + chunk]
             t_b = torch.as_tensor(tri[fi], device=device, dtype=torch.float64)  # [C, 3, 2]
@@ -517,11 +530,10 @@ def fast_rasterize_uv_surface(
                 py = y0_b[c_idx, 0, 0] + ly
                 pix_flat = py * size + px
                 f_ids_hit = torch.as_tensor(fi, device=device, dtype=torch.int32)[c_idx]
-                # Preserve first-face-wins order matching upstream rasterize_uv_surface
-                # Reverse so earliest face overwrites later faces in scatter!
-                rev = torch.arange(len(pix_flat) - 1, -1, -1, device=device)
-                face_flat_t[pix_flat[rev]] = f_ids_hit[rev]
+                # Deterministic lowest-face-index-wins across parallel CUDA threads & chunks!
+                face_flat_t.scatter_reduce_(0, pix_flat, f_ids_hit, reduce="amin", include_self=True)
 
+        face_flat_t = torch.where(face_flat_t == sent_max, torch.full_like(face_flat_t, -1), face_flat_t)
         face_id_img = face_flat_t.view(size, size).cpu().numpy()
         del face_flat_t
     else:
@@ -547,32 +559,38 @@ def fast_rasterize_uv_surface(
             assign = inside & ((sub < 0) | (face_index < sub))
             sub[assign] = face_index
 
-    # Vectorized barycentric + position + normal evaluation over all covered texels!
+    # Chunked barycentric + position + normal evaluation (saves >1.1 GB RAM at 8192x8192!)
     valid = face_id_img >= 0
-    flat_texels = np.flatnonzero(valid)
+    flat_texels = np.flatnonzero(valid).astype(np.int32 if size * size < 2_000_000_000 else np.int64)
+    n_cov = len(flat_texels)
     f_assigned = face_id_img.reshape(-1)[flat_texels]
-    py_all = (flat_texels // size).astype(np.float64)
-    px_all = (flat_texels % size).astype(np.float64)
 
-    t_ass = tri[f_assigned]
-    d_ass = denom[f_assigned]
-    w0_all = ((t_ass[:, 1, 1] - t_ass[:, 2, 1]) * (px_all - t_ass[:, 2, 0]) + (t_ass[:, 2, 0] - t_ass[:, 1, 0]) * (py_all - t_ass[:, 2, 1])) / d_ass
-    w1_all = ((t_ass[:, 2, 1] - t_ass[:, 0, 1]) * (px_all - t_ass[:, 2, 0]) + (t_ass[:, 0, 0] - t_ass[:, 2, 0]) * (py_all - t_ass[:, 2, 1])) / d_ass
-    w2_all = 1.0 - w0_all - w1_all
-    weights_all = np.stack([w0_all, w1_all, w2_all], axis=-1).astype(np.float32)
-    bary_img.reshape(-1, 3)[flat_texels] = weights_all
-
-    pos_flat = np.empty((len(flat_texels), 3), dtype=np.float32)
-    nrm_flat = np.empty((len(flat_texels), 3), dtype=np.float32)
+    weights_all = np.empty((n_cov, 3), dtype=np.float32)
+    pos_flat = np.empty((n_cov, 3), dtype=np.float32)
+    nrm_flat = np.empty((n_cov, 3), dtype=np.float32)
     verts_f32 = np.asarray(vertices, dtype=np.float32)
     norms_f32 = np.asarray(normals, dtype=np.float32)
 
-    for begin in range(0, len(flat_texels), 1_000_000):
-        end = min(begin + 1_000_000, len(flat_texels))
-        fv = f[f_assigned[begin:end]]
-        w = weights_all[begin:end, :, None]
-        pos_flat[begin:end] = (verts_f32[fv] * w).sum(axis=1)
-        ni = (norms_f32[fv] * w).sum(axis=1)
+    chunk_t = 524_288
+    for begin in range(0, n_cov, chunk_t):
+        end = min(begin + chunk_t, n_cov)
+        tl = flat_texels[begin:end].astype(np.int64)
+        fa_c = f_assigned[begin:end]
+        py_c = (tl // size).astype(np.float64)
+        px_c = (tl % size).astype(np.float64)
+
+        t_c = tri[fa_c]
+        d_c = denom[fa_c]
+        w0_c = ((t_c[:, 1, 1] - t_c[:, 2, 1]) * (px_c - t_c[:, 2, 0]) + (t_c[:, 2, 0] - t_c[:, 1, 0]) * (py_c - t_c[:, 2, 1])) / d_c
+        w1_c = ((t_c[:, 2, 1] - t_c[:, 0, 1]) * (px_c - t_c[:, 2, 0]) + (t_c[:, 0, 0] - t_c[:, 2, 0]) * (py_c - t_c[:, 2, 1])) / d_c
+        w2_c = 1.0 - w0_c - w1_c
+        w_c = np.stack([w0_c, w1_c, w2_c], axis=-1).astype(np.float32)
+        weights_all[begin:end] = w_c
+
+        fv = f[fa_c]
+        w3 = w_c[:, :, None]
+        pos_flat[begin:end] = (verts_f32[fv] * w3).sum(axis=1)
+        ni = (norms_f32[fv] * w3).sum(axis=1)
         ni /= np.maximum(np.linalg.norm(ni, axis=1, keepdims=True), 1e-12)
         nrm_flat[begin:end] = ni
 
@@ -637,10 +655,44 @@ def dilate_normal_map_gutters_chart_safe(
     chart_per_face: np.ndarray,
     margin_px: int = 16,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Voronoi gutter dilation that tags each gutter pixel with its nearest source UV chart ID."""
+    """Voronoi gutter dilation (tiled at >=6K for low RAM) that tags each gutter pixel with its nearest UV chart ID."""
+    h, w = valid_mask.shape[:2]
     out = normal_rgb.copy()
-    chart_map = np.full(valid_mask.shape, -1, dtype=np.int32)
+    chart_map = np.full((h, w), -1, dtype=np.int32)
     chart_map[valid_mask] = chart_per_face[face_id_img[valid_mask]]
+
+    if max(h, w) >= 6144:
+        tile = 1024
+        halo = int(margin_px) + 4
+        for y0 in range(0, h, tile):
+            y1 = min(h, y0 + tile)
+            py0, py1 = max(0, y0 - halo), min(h, y1 + halo)
+            for x0 in range(0, w, tile):
+                x1 = min(w, x0 + tile)
+                px0, px1 = max(0, x0 - halo), min(w, x1 + halo)
+                vm_t = valid_mask[py0:py1, px0:px1]
+                if not np.any(vm_t) or np.all(vm_t):
+                    continue
+                inv_t = (~vm_t).astype(np.uint8)
+                dist_t, lbl_t = cv2.distanceTransformWithLabels(
+                    inv_t, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+                )
+                sy, sx = np.nonzero(vm_t)
+                if len(sy) == 0:
+                    continue
+                cy0, cy1 = y0 - py0, y1 - py0
+                cx0, cx1 = x0 - px0, x1 - px0
+                inv_c = inv_t[cy0:cy1, cx0:cx1]
+                d_c = dist_t[cy0:cy1, cx0:cx1]
+                l_c = lbl_t[cy0:cy1, cx0:cx1]
+                within = (inv_c > 0) & (d_c <= float(margin_px)) & (l_c > 0) & (l_c <= len(sy))
+                if np.any(within):
+                    li = l_c[within] - 1
+                    n_t = normal_rgb[py0:py1, px0:px1]
+                    ch_t = chart_map[py0:py1, px0:px1]
+                    out[y0:y1, x0:x1][within] = n_t[sy[li], sx[li]]
+                    chart_map[y0:y1, x0:x1][within] = ch_t[sy[li], sx[li]]
+        return out, chart_map
 
     inv_mask = (~valid_mask).astype(np.uint8)
     dist, labels = cv2.distanceTransformWithLabels(
@@ -666,12 +718,44 @@ def dilate_rgb_gutters_chart_safe(
 ) -> np.ndarray:
     """Fill uncovered UV gutter texels within `margin_px` from the nearest valid texel.
 
-    Uses `cv2.distanceTransformWithLabels` (Voronoi) so bilinear texture filtering across
-    UV chart boundaries never bleeds black `(0,0,0)` background pixels onto seams.
+    Uses tiled `1024x1024` Voronoi (`cv2.distanceTransformWithLabels`) at `>=6K` so `8192x8192`
+    gutter dilation stays under `30 MB` RAM and prevents black seam bleeding on mip-maps.
     """
     out = np.asarray(img_rgb).copy()
     vm = np.asarray(valid_mask, dtype=bool)
     if out.shape[:2] != vm.shape[:2] or not np.any(vm) or np.all(vm):
+        return out
+
+    h, w = vm.shape[:2]
+    if max(h, w) >= 6144:
+        tile = 1024
+        halo = int(margin_px) + 4
+        for y0 in range(0, h, tile):
+            y1 = min(h, y0 + tile)
+            py0, py1 = max(0, y0 - halo), min(h, y1 + halo)
+            for x0 in range(0, w, tile):
+                x1 = min(w, x0 + tile)
+                px0, px1 = max(0, x0 - halo), min(w, x1 + halo)
+                vm_t = vm[py0:py1, px0:px1]
+                if not np.any(vm_t) or np.all(vm_t):
+                    continue
+                inv_t = (~vm_t).astype(np.uint8)
+                dist_t, lbl_t = cv2.distanceTransformWithLabels(
+                    inv_t, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+                )
+                sy, sx = np.nonzero(vm_t)
+                if len(sy) == 0:
+                    continue
+                cy0, cy1 = y0 - py0, y1 - py0
+                cx0, cx1 = x0 - px0, x1 - px0
+                inv_c = inv_t[cy0:cy1, cx0:cx1]
+                d_c = dist_t[cy0:cy1, cx0:cx1]
+                l_c = lbl_t[cy0:cy1, cx0:cx1]
+                within = (inv_c > 0) & (d_c <= float(margin_px)) & (l_c > 0) & (l_c <= len(sy))
+                if np.any(within):
+                    li = l_c[within] - 1
+                    src_t = img_rgb[py0:py1, px0:px1]
+                    out[y0:y1, x0:x1][within] = src_t[sy[li], sx[li]]
         return out
 
     inv_mask = (~vm).astype(np.uint8)
@@ -766,7 +850,269 @@ def _build_adaptive_triangle_surface_kdtree(
     return cKDTree(all_pts), all_fids, bbox_diag
 
 
-# ==================== METHOD 1: HIGH-TO-LOW 4K TANGENT NORMAL MAP BAKER ====================
+# ==================== 4K AMBIENT OCCLUSION (DEPTH-DOME) & 1.5M CURVATURE CAVITY ====================
+
+@torch.no_grad()
+def compute_highpoly_vertex_cavity(
+    v_high: np.ndarray,
+    f_high: np.ndarray,
+    n_high: np.ndarray,
+    device: torch.device,
+) -> np.ndarray:
+    """Compute multi-scale discrete mean-curvature cavity in `[-1, 1]` per vertex on `1.5M` high-poly sculpt.
+
+    `< 0` = concave crevices (scars, stitches, pores, armor plate seams);
+    `> 0` = convex ridges (rivets, armor chamfers, tusk edges).
+    Position-welds coincident vertices first so UV/mesh splits never create false ridges.
+    """
+    verts = np.asarray(v_high, dtype=np.float32)
+    faces = np.asarray(f_high, dtype=np.int64)
+    norms = np.asarray(n_high, dtype=np.float32)
+    if len(verts) == 0 or len(faces) == 0:
+        return np.zeros(len(verts), dtype=np.float32)
+
+    span = max(float(np.ptp(verts, axis=0).max()), 1e-6)
+    q = np.round(verts.astype(np.float64) / span * 1e6).astype(np.int64)
+    _, first_idx, inv = np.unique(q, axis=0, return_index=True, return_inverse=True)
+    inv = inv.reshape(-1)
+    n_u = len(first_idx)
+
+    vu_t = torch.as_tensor(verts[first_idx], device=device, dtype=torch.float32)
+    nu_t = torch.as_tensor(norms[first_idx], device=device, dtype=torch.float32)
+    fu = inv[faces]
+
+    e01 = fu[:, [0, 1]]
+    e12 = fu[:, [1, 2]]
+    e20 = fu[:, [2, 0]]
+    edges_np = np.concatenate([e01, e12, e20, e01[:, ::-1], e12[:, ::-1], e20[:, ::-1]], axis=0)
+    edges_np = edges_np[edges_np[:, 0] != edges_np[:, 1]]
+    if len(edges_np) == 0:
+        return np.zeros(len(verts), dtype=np.float32)
+
+    src_t = torch.as_tensor(edges_np[:, 0], device=device, dtype=torch.int64)
+    dst_t = torch.as_tensor(edges_np[:, 1], device=device, dtype=torch.int64)
+
+    # Estimate median edge length on a deterministic sample
+    step_e = max(1, len(src_t) // 200_000)
+    elen = torch.linalg.norm(vu_t[src_t[::step_e]] - vu_t[dst_t[::step_e]], dim=-1)
+    med_edge = float(torch.median(elen).item()) if elen.numel() > 0 else (0.001 * span)
+    med_edge = max(med_edge, 1e-6)
+
+    deg = torch.zeros((n_u, 1), device=device, dtype=torch.float32)
+    deg.index_add_(0, dst_t, torch.ones((len(dst_t), 1), device=device, dtype=torch.float32))
+    inv_deg = 1.0 / torch.clamp(deg, min=1.0)
+
+    def _umbrella_smooth(x_t: torch.Tensor) -> torch.Tensor:
+        acc = torch.zeros_like(x_t)
+        # Chunked index_add_ keeps peak memory low even for 9M directed edges
+        eb = 1_500_000
+        for st in range(0, len(src_t), eb):
+            en = min(st + eb, len(src_t))
+            acc.index_add_(0, dst_t[st:en], x_t[src_t[st:en]])
+        mean_nb = acc * inv_deg
+        return torch.where(deg > 0.5, mean_nb, x_t)
+
+    v_s1 = _umbrella_smooth(vu_t)
+    v_s2 = _umbrella_smooth(v_s1)
+    v_s4 = _umbrella_smooth(_umbrella_smooth(v_s2))
+
+    # Signed outward normal displacement: positive when `vu_t` protrudes above neighbor average (convex ridge)
+    curv_micro = ((vu_t - v_s1) * nu_t).sum(dim=-1) / (0.45 * med_edge)
+    curv_meso = ((vu_t - v_s4) * nu_t).sum(dim=-1) / (1.55 * med_edge)
+    cavity_u = torch.tanh(0.65 * curv_micro + 0.50 * curv_meso).cpu().numpy().astype(np.float32)
+
+    del vu_t, nu_t, src_t, dst_t, deg, inv_deg, v_s1, v_s2, v_s4
+    return cavity_u[inv]
+
+
+@torch.no_grad()
+def build_ortho_depth_dome_cuda(
+    vertices: np.ndarray,
+    faces: np.ndarray,
+    *,
+    n_dirs: int = 26,
+    dome_res: int = 384,
+    device: torch.device,
+) -> dict[str, Any]:
+    """Rasterize `n_dirs` uniform Fibonacci-sphere orthographic depth buffers on CUDA (~0.12s total)."""
+    verts = np.asarray(vertices, dtype=np.float32)
+    f_arr = np.asarray(faces, dtype=np.int64)
+    lo, hi = verts.min(axis=0), verts.max(axis=0)
+    center = ((lo + hi) * 0.5).astype(np.float32)
+    radius = max(float(np.linalg.norm(verts - center[None, :], axis=1).max()), 1e-6)
+    scale = 0.46 / radius
+    v_norm = (verts - center[None, :]) * scale  # bounding sphere <= 0.46: zero clipping in all 26 rotations
+
+    # Fibonacci sphere directions (emphasizing upper + horizontal hemisphere slightly: z/y >= -0.75)
+    golden = math.pi * (3.0 - math.sqrt(5.0))
+    dirs_list = []
+    bases_r = []
+    bases_u = []
+    for i in range(n_dirs):
+        y = 1.0 - (2.0 * (i + 0.5) / float(n_dirs))
+        y = max(-0.82, min(0.98, y))
+        r = math.sqrt(max(0.0, 1.0 - y * y))
+        theta = golden * i
+        d = np.array([math.cos(theta) * r, y, math.sin(theta) * r], dtype=np.float32)
+        d /= max(float(np.linalg.norm(d)), 1e-8)
+        up_ref = np.array([0.0, 1.0, 0.0], dtype=np.float32) if abs(d[1]) < 0.92 else np.array([1.0, 0.0, 0.0], dtype=np.float32)
+        right = np.cross(up_ref, d)
+        right /= max(float(np.linalg.norm(right)), 1e-8)
+        up = np.cross(d, right)
+        up /= max(float(np.linalg.norm(up)), 1e-8)
+        dirs_list.append(d)
+        bases_r.append(right)
+        bases_u.append(up)
+
+    dirs_np = np.stack(dirs_list, axis=0)      # [K, 3]
+    right_np = np.stack(bases_r, axis=0)       # [K, 3]
+    up_np = np.stack(bases_u, axis=0)          # [K, 3]
+
+    v_t = torch.as_tensor(v_norm, device=device, dtype=torch.float32)
+    f_t = torch.as_tensor(f_arr, device=device, dtype=torch.int64)
+    S = int(dome_res)
+    depth_maps = torch.full((n_dirs, S * S), 10.0, device=device, dtype=torch.float32)
+
+    MAX_BOX = 24
+    gy = torch.arange(MAX_BOX, device=device, dtype=torch.float32)[:, None]
+    gx = torch.arange(MAX_BOX, device=device, dtype=torch.float32)[None, :]
+
+    for k in range(n_dirs):
+        rk = torch.as_tensor(right_np[k], device=device, dtype=torch.float32)
+        uk = torch.as_tensor(up_np[k], device=device, dtype=torch.float32)
+        dk = torch.as_tensor(dirs_np[k], device=device, dtype=torch.float32)
+
+        px_v = ((v_t @ rk) + 0.5) * float(S) - 0.5
+        py_v = (0.5 - (v_t @ uk)) * float(S) - 0.5
+        pz_v = 1.5 - (v_t @ dk)  # smaller = closer to sky direction `dk`
+
+        tx = px_v[f_t]  # [F, 3]
+        ty = py_v[f_t]
+        tz = pz_v[f_t]
+
+        den = (ty[:, 1] - ty[:, 2]) * (tx[:, 0] - tx[:, 2]) + (tx[:, 2] - tx[:, 1]) * (ty[:, 0] - ty[:, 2])
+        valid_f = torch.abs(den) > 1e-7
+        xmin = torch.clamp(torch.ceil(tx.min(dim=1).values).to(torch.int64), min=0, max=S - 1)
+        xmax = torch.clamp(torch.floor(tx.max(dim=1).values).to(torch.int64), min=0, max=S - 1)
+        ymin = torch.clamp(torch.ceil(ty.min(dim=1).values).to(torch.int64), min=0, max=S - 1)
+        ymax = torch.clamp(torch.floor(ty.max(dim=1).values).to(torch.int64), min=0, max=S - 1)
+        bw = xmax - xmin + 1
+        bh = ymax - ymin + 1
+        act = valid_f & (bw > 0) & (bh > 0)
+
+        small_idx = torch.nonzero(act & (bw <= MAX_BOX) & (bh <= MAX_BOX), as_tuple=True)[0]
+        large_idx = torch.nonzero(act & ((bw > MAX_BOX) | (bh > MAX_BOX)), as_tuple=True)[0]
+
+        zbuf = depth_maps[k]
+        chunk = 24_000
+        for st in range(0, len(small_idx), chunk):
+            fi = small_idx[st : st + chunk]
+            x0 = xmin[fi][:, None, None]
+            y0 = ymin[fi][:, None, None]
+            bw_b = bw[fi][:, None, None]
+            bh_b = bh[fi][:, None, None]
+            xx = x0.to(torch.float32) + gx[None, :, :]
+            yy = y0.to(torch.float32) + gy[None, :, :]
+            in_b = (gx[None, :, :] < bw_b) & (gy[None, :, :] < bh_b)
+
+            den_b = den[fi][:, None, None]
+            tx0, tx1, tx2 = tx[fi, 0][:, None, None], tx[fi, 1][:, None, None], tx[fi, 2][:, None, None]
+            ty0, ty1, ty2 = ty[fi, 0][:, None, None], ty[fi, 1][:, None, None], ty[fi, 2][:, None, None]
+            w0 = ((ty1 - ty2) * (xx - tx2) + (tx2 - tx1) * (yy - ty2)) / den_b
+            w1 = ((ty2 - ty0) * (xx - tx2) + (tx0 - tx2) * (yy - ty2)) / den_b
+            w2 = 1.0 - w0 - w1
+            inside = in_b & (w0 >= -1e-5) & (w1 >= -1e-5) & (w2 >= -1e-5)
+            ci, ly, lx = torch.nonzero(inside, as_tuple=True)
+            if len(ci) > 0:
+                px_hit = x0[ci, 0, 0] + lx.to(torch.int64)
+                py_hit = y0[ci, 0, 0] + ly.to(torch.int64)
+                pix = py_hit * S + px_hit
+                z_hit = (
+                    w0[ci, ly, lx] * tz[fi[ci], 0]
+                    + w1[ci, ly, lx] * tz[fi[ci], 1]
+                    + w2[ci, ly, lx] * tz[fi[ci], 2]
+                )
+                zbuf.scatter_reduce_(0, pix, z_hit, reduce="amin", include_self=True)
+
+        if len(large_idx) > 0:
+            for fi_scalar in large_idx.tolist():
+                x0_i, x1_i = int(xmin[fi_scalar].item()), int(xmax[fi_scalar].item())
+                y0_i, y1_i = int(ymin[fi_scalar].item()), int(ymax[fi_scalar].item())
+                yy_l, xx_l = torch.meshgrid(
+                    torch.arange(y0_i, y1_i + 1, device=device, dtype=torch.float32),
+                    torch.arange(x0_i, x1_i + 1, device=device, dtype=torch.float32),
+                    indexing="ij",
+                )
+                den_s = den[fi_scalar]
+                tx0, tx1, tx2 = tx[fi_scalar, 0], tx[fi_scalar, 1], tx[fi_scalar, 2]
+                ty0, ty1, ty2 = ty[fi_scalar, 0], ty[fi_scalar, 1], ty[fi_scalar, 2]
+                w0 = ((ty1 - ty2) * (xx_l - tx2) + (tx2 - tx1) * (yy_l - ty2)) / den_s
+                w1 = ((ty2 - ty0) * (xx_l - tx2) + (tx0 - tx2) * (yy_l - ty2)) / den_s
+                w2 = 1.0 - w0 - w1
+                ins = (w0 >= -1e-5) & (w1 >= -1e-5) & (w2 >= -1e-5)
+                if torch.any(ins):
+                    ly_l, lx_l = torch.nonzero(ins, as_tuple=True)
+                    pix = (y0_i + ly_l) * S + (x0_i + lx_l)
+                    z_hit = (
+                        w0[ly_l, lx_l] * tz[fi_scalar, 0]
+                        + w1[ly_l, lx_l] * tz[fi_scalar, 1]
+                        + w2[ly_l, lx_l] * tz[fi_scalar, 2]
+                    )
+                    zbuf.scatter_reduce_(0, pix, z_hit, reduce="amin", include_self=True)
+
+    return {
+        "depths": depth_maps.view(n_dirs, 1, S, S),
+        "dirs": torch.as_tensor(dirs_np, device=device, dtype=torch.float32),
+        "rights": torch.as_tensor(right_np, device=device, dtype=torch.float32),
+        "ups": torch.as_tensor(up_np, device=device, dtype=torch.float32),
+        "center": torch.as_tensor(center, device=device, dtype=torch.float32),
+        "scale": float(scale),
+        "res": S,
+    }
+
+
+@torch.no_grad()
+def sample_depth_dome_ao_cuda(
+    points_b: torch.Tensor,
+    normals_b: torch.Tensor,
+    dome: dict[str, Any],
+    *,
+    ao_radius_norm: float = 0.22,
+    bias_norm: float = 0.0045,
+) -> torch.Tensor:
+    """Evaluate 26-direction Ambient Occlusion in `[0, 1]` (`1 = open, 0 = occluded`) for `[B, 3]` points."""
+    scale = float(dome["scale"])
+    p_n = (points_b - dome["center"][None, :]) * scale + normals_b * (0.0028)
+    dirs = dome["dirs"]      # [K, 3]
+    rights = dome["rights"]  # [K, 3]
+    ups = dome["ups"]        # [K, 3]
+    depths = dome["depths"]  # [K, 1, S, S]
+    K = len(dirs)
+    B = len(points_b)
+
+    cos_k = torch.clamp(normals_b @ dirs.T, min=0.0)  # [B, K]
+    # Project [B, 3] onto all K ortho planes -> [K, B] -> grid [K, 1, B, 2]
+    gx = ((p_n @ rights.T) + 0.5) * 2.0 - 1.0  # [B, K]
+    gy = (0.5 - (p_n @ ups.T)) * 2.0 - 1.0     # [B, K]
+    z_pt = 1.5 - (p_n @ dirs.T)                # [B, K]
+
+    grid = torch.stack([gx.T, gy.T], dim=-1).unsqueeze(1)  # [K, 1, B, 2]
+    z_blk = F.grid_sample(depths, grid, mode="nearest", padding_mode="border", align_corners=False)[:, 0, 0, :].T  # [B, K]
+
+    dz = z_pt - z_blk
+    hit = dz > bias_norm
+    # Smooth onset + exponential range decay so far torso parts don't blacken open hands while cavities stay rich
+    onset = torch.clamp((dz - bias_norm) / (2.5 * bias_norm), 0.0, 1.0)
+    atten = torch.exp(-torch.clamp(dz - bias_norm, min=0.0) / max(ao_radius_norm, 1e-3))
+    occ_k = torch.where(hit, onset * atten, torch.zeros_like(dz))
+
+    occ_sum = (cos_k * occ_k).sum(dim=-1)
+    w_sum = torch.clamp(cos_k.sum(dim=-1), min=1e-4)
+    ao = torch.clamp(1.0 - 0.92 * (occ_sum / w_sum), 0.06, 1.0)
+    return ao
+
+
+# ==================== METHOD 1: HIGH-TO-LOW 4K TANGENT NORMAL MAP + AO/CAVITY BAKER ====================
 
 def bake_high_to_low_normal_map(
     *,
@@ -781,8 +1127,16 @@ def bake_high_to_low_normal_map(
     k_retry_candidates: int = 48,
     min_normal_cos: float = 0.15,
     gutter_margin_px: int = 16,
+    bake_ao_cavity: bool = True,
+    out_ao_png: str | Path | None = None,
+    out_cavity_png: str | Path | None = None,
+    out_orm_png: str | Path | None = None,
+    out_albedo_cavity_png: str | Path | None = None,
+    occlusion_strength: float = 0.78,
+    cavity_albedo_strength: float = 0.0,
+    cavity_roughness_strength: float = 0.03,
 ) -> dict[str, Any]:
-    """Bake a 4K OpenGL/+Y Tangent-Space Normal Map from `high_mesh_path` onto `low_tex_glb_path`."""
+    """Bake a 4K OpenGL/+Y Tangent-Space Normal Map (+ 4K AO & 1.5M Curvature Cavity) onto `low_tex_glb_path`."""
     t_total = time.perf_counter()
     timings: dict[str, float] = {}
 
@@ -837,8 +1191,18 @@ def bake_high_to_low_normal_map(
     k2 = min(int(k_retry_candidates), len(f_high))
     timings["kdtree_build"] = round(time.perf_counter() - t0, 3)
 
-    # 3. Scale-invariant projection + retry + neutral fallback + TBN transform on CUDA
+    # 3. Scale-invariant projection + retry + neutral fallback + TBN + optional 4K AO/Cavity on CUDA
     t0 = time.perf_counter()
+    cavity_high_t: torch.Tensor | None = None
+    ao_dome: dict[str, Any] | None = None
+    if bake_ao_cavity:
+        ta0 = time.perf_counter()
+        cav_v_np = compute_highpoly_vertex_cavity(v_high, f_high, n_high_v, device)
+        cavity_high_t = torch.as_tensor(cav_v_np, device=device, dtype=torch.float32)
+        ao_dome = build_ortho_depth_dome_cuda(v_low, f_low, n_dirs=26, dome_res=384, device=device)
+        timings["ao_cavity_prep"] = round(time.perf_counter() - ta0, 3)
+        t0 = time.perf_counter()
+
     v_high_t = torch.as_tensor(v_high, device=device, dtype=torch.float32)
     f_high_t = torch.as_tensor(f_high, device=device, dtype=torch.int64)
     n_high_t = torch.as_tensor(n_high_v, device=device, dtype=torch.float32)
@@ -846,6 +1210,8 @@ def bake_high_to_low_normal_map(
     tan_low_t = torch.as_tensor(tan_low, device=device, dtype=torch.float32)
 
     baked_rgb_flat = np.empty((len(flat_idx), 3), dtype=np.uint8)
+    baked_ao_flat = np.full(len(flat_idx), 255, dtype=np.uint8) if bake_ao_cavity else None
+    baked_cav_flat = np.full(len(flat_idx), 128, dtype=np.uint8) if bake_ao_cavity else None
     all_dists = np.empty(len(flat_idx), dtype=np.float32)
     retry_texels = 0
     fallback_neutral_texels = 0
@@ -871,9 +1237,25 @@ def bake_high_to_low_normal_map(
         has_compat = compat.any(dim=1)
         best_k = torch.argmin(masked_d2, dim=1)
         r_idx = torch.arange(len(p_b), device=device)
-        return nh_cand[r_idx, best_k], torch.sqrt(torch.clamp(dist2[r_idx, best_k], min=0.0)), has_compat
+        best_cl = closest[r_idx, best_k]
+        best_cav = None
+        if cavity_high_t is not None:
+            win_tri = tri_v_idx[r_idx, best_k]
+            win_bary = bary_h[r_idx, best_k]
+            best_cav = (
+                cavity_high_t[win_tri[:, 0]] * win_bary[:, 0]
+                + cavity_high_t[win_tri[:, 1]] * win_bary[:, 1]
+                + cavity_high_t[win_tri[:, 2]] * win_bary[:, 2]
+            )
+        return (
+            nh_cand[r_idx, best_k],
+            torch.sqrt(torch.clamp(dist2[r_idx, best_k], min=0.0)),
+            has_compat,
+            best_cl,
+            best_cav,
+        )
 
-    batch_size = 650_000
+    batch_size = 262_144 if res >= 8192 else 650_000
     t_kd = 0.0
     with torch.no_grad():
         for start in range(0, len(flat_idx), batch_size):
@@ -890,9 +1272,9 @@ def bake_high_to_low_normal_map(
             w_b = torch.as_tensor(bary_low[start:end], device=device, dtype=torch.float32)
             cf_b = torch.as_tensor(cand_chunk, device=device, dtype=torch.int64)
 
-            nh_best, best_d, has_compat = _eval_candidates_gpu(p_b, nl_b, cf_b)
+            nh_best, best_d, has_compat, cl_best, cav_best = _eval_candidates_gpu(p_b, nl_b, cf_b)
 
-            # Retry non-compatible texels with wider k2=48 search
+            # Retry non-compatible texels with wider k2=48 search in bounded 32k sub-batches
             miss_idx = torch.nonzero(~has_compat, as_tuple=True)[0]
             if len(miss_idx) > 0 and k2 > k1:
                 retry_texels += int(len(miss_idx))
@@ -902,15 +1284,25 @@ def bake_high_to_low_normal_map(
                 if cand_retry.ndim == 1:
                     cand_retry = cand_retry[:, None]
                 t_kd += time.perf_counter() - tk0
-                cf_ret = torch.as_tensor(cand_retry, device=device, dtype=torch.int64)
-                nh_ret, d_ret, compat_ret = _eval_candidates_gpu(p_b[miss_idx], nl_b[miss_idx], cf_ret)
-                nh_best[miss_idx] = nh_ret
-                best_d[miss_idx] = d_ret
-                has_compat[miss_idx] = compat_ret
+                ret_sub = 32_768
+                for rs in range(0, len(miss_idx), ret_sub):
+                    re = min(rs + ret_sub, len(miss_idx))
+                    m_sl = miss_idx[rs:re]
+                    cf_ret = torch.as_tensor(cand_retry[rs:re], device=device, dtype=torch.int64)
+                    nh_ret, d_ret, compat_ret, cl_ret, cav_ret = _eval_candidates_gpu(p_b[m_sl], nl_b[m_sl], cf_ret)
+                    nh_best[m_sl] = nh_ret
+                    best_d[m_sl] = d_ret
+                    has_compat[m_sl] = compat_ret
+                    cl_best[m_sl] = cl_ret
+                    if cav_best is not None and cav_ret is not None:
+                        cav_best[m_sl] = cav_ret
 
             still_miss = ~has_compat
             if torch.any(still_miss):
                 fallback_neutral_texels += int(still_miss.sum().item())
+                cl_best = torch.where(still_miss[:, None], p_b, cl_best)
+                if cav_best is not None:
+                    cav_best = torch.where(still_miss, torch.zeros_like(cav_best), cav_best)
 
             # Per-vertex sign-weighted bitangent interpolation
             low_fv = f_low_t[fid_b]
@@ -938,13 +1330,22 @@ def bake_high_to_low_normal_map(
             baked_rgb_flat[start:end] = rgb.cpu().numpy()
             all_dists[start:end] = best_d.cpu().numpy()
 
+            if bake_ao_cavity and ao_dome is not None and cav_best is not None and baked_ao_flat is not None and baked_cav_flat is not None:
+                # Query low-poly dome at low-poly surface (p_b, n_frame) for consistent macro AO; 1.5M crevices come from cav_best!
+                dome_ao = sample_depth_dome_ao_cuda(p_b, n_frame, ao_dome)
+                micro_ao = torch.clamp(1.0 + torch.clamp(cav_best, max=0.0) * 0.48, 0.36, 1.0)
+                full_ao = torch.clamp(dome_ao * micro_ao, 0.05, 1.0)
+                baked_ao_flat[start:end] = torch.clamp(torch.round(full_ao * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
+                baked_cav_flat[start:end] = torch.clamp(torch.round((cav_best * 0.5 + 0.5) * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
+
+    del cavity_high_t, ao_dome
     timings["kdtree_query"] = round(t_kd, 3)
     timings["cuda_normal_bake"] = round(max(time.perf_counter() - t0 - t_kd, 0.001), 3)
     peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 2) if device.type == "cuda" else 0.0
     if device.type == "cuda":
         torch.cuda.empty_cache()
 
-    # 4. Assemble 4K normal map + Voronoi chart-safe gutter dilation
+    # 4. Assemble 4K normal map (+ 4K AO, Cavity & ORM) + Voronoi chart-safe gutter dilation
     t0 = time.perf_counter()
     normal_map = np.empty((res, res, 3), dtype=np.uint8)
     normal_map[:, :, 0] = 128
@@ -959,9 +1360,76 @@ def bake_high_to_low_normal_map(
     out_norm_p.parent.mkdir(parents=True, exist_ok=True)
     normal_pil = Image.fromarray(normal_map, mode="RGB")
     normal_pil.save(out_norm_p)
+
+    albedo_export = albedo_img
+    mr_export = mr_img
+    ao_saved_path: str | None = None
+    cavity_saved_path: str | None = None
+    orm_saved_path: str | None = None
+    mean_ao_val: float | None = None
+
+    if bake_ao_cavity and baked_ao_flat is not None and baked_cav_flat is not None:
+        if albedo_export.size != (res, res):
+            albedo_export = albedo_export.resize((res, res), Image.Resampling.LANCZOS)
+        if mr_export.size != (res, res):
+            mr_export = mr_export.resize((res, res), Image.Resampling.BILINEAR)
+
+        ao_map = np.full((res, res), 255, dtype=np.uint8)
+        ao_map.reshape(-1)[flat_idx] = baked_ao_flat
+        ao_rgb_d = dilate_rgb_gutters_chart_safe(
+            np.repeat(ao_map[..., None], 3, axis=-1), valid_mask, margin_px=gutter_margin_px
+        )
+        ao_map = ao_rgb_d[..., 0]
+        mean_ao_val = round(float(baked_ao_flat.mean() / 255.0), 4) if len(baked_ao_flat) else 1.0
+
+        cav_map = np.full((res, res), 128, dtype=np.uint8)
+        cav_map.reshape(-1)[flat_idx] = baked_cav_flat
+        cav_rgb_d = dilate_rgb_gutters_chart_safe(
+            np.repeat(cav_map[..., None], 3, axis=-1), valid_mask, margin_px=gutter_margin_px
+        )
+        cav_map = cav_rgb_d[..., 0]
+
+        if out_ao_png:
+            p_ao = Path(out_ao_png)
+            p_ao.parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(ao_map, mode="L").save(p_ao)
+            ao_saved_path = str(p_ao)
+        if out_cavity_png:
+            p_cav = Path(out_cavity_png)
+            p_cav.parent.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(cav_map, mode="L").save(p_cav)
+            cavity_saved_path = str(p_cav)
+
+        # Pack glTF 2.0 standard ORM (R = Occlusion, G = Roughness, B = Metallic) + optional subtle micro-cavity
+        mr_np = np.asarray(mr_export, dtype=np.uint8).copy()
+        cav_signed = (cav_map.astype(np.float32) - 128.0) / 127.0  # [-1, 1]
+        if cavity_roughness_strength > 1e-4:
+            # Concave crevices (-1) gain slight dust roughness; convex edges (+1) slightly smoother
+            r_f = mr_np[..., 1].astype(np.float32) / 255.0
+            r_mod = np.clip(r_f - float(cavity_roughness_strength) * cav_signed, 0.04, 1.0)
+            mr_np[..., 1] = np.clip(np.round(r_mod * 255.0), 0, 255).astype(np.uint8)
+        mr_np[..., 0] = ao_map
+        mr_export = Image.fromarray(mr_np, mode="RGB")
+        if out_orm_png:
+            p_orm = Path(out_orm_png)
+            p_orm.parent.mkdir(parents=True, exist_ok=True)
+            mr_export.save(p_orm)
+            orm_saved_path = str(p_orm)
+
+        if cavity_albedo_strength > 1e-4:
+            alb_f = np.asarray(albedo_export, dtype=np.float32) / 255.0
+            # Subtle crevice shade + crisp edge definition without washing out base hue
+            mult = np.clip(1.0 + float(cavity_albedo_strength) * cav_signed[..., None], 0.80, 1.14)
+            alb_f = np.clip(alb_f * mult, 0.0, 1.0)
+            albedo_export = Image.fromarray(np.clip(np.round(alb_f * 255.0), 0, 255).astype(np.uint8), mode="RGB")
+        if out_albedo_cavity_png:
+            p_ac = Path(out_albedo_cavity_png)
+            p_ac.parent.mkdir(parents=True, exist_ok=True)
+            albedo_export.save(p_ac)
+
     timings["gutter_and_png"] = round(time.perf_counter() - t0, 3)
 
-    # 5. Export spec-compliant glTF 2.0 `.glb` with welded NORMAL + explicit TANGENT + normalTexture
+    # 5. Export spec-compliant glTF 2.0 `.glb` with welded NORMAL + explicit TANGENT + normalTexture + occlusionTexture
     t0 = time.perf_counter()
     export_pbr_glb_with_normals_and_tangents(
         out_path=out_glb_path,
@@ -969,10 +1437,12 @@ def bake_high_to_low_normal_map(
         faces=f_low,
         uv_trimesh=uv_low,
         normals=n_low,
-        albedo_img=albedo_img,
-        mr_img=mr_img,
+        albedo_img=albedo_export,
+        mr_img=mr_export,
         normal_img=normal_pil,
         tangents=tan_low,
+        has_occlusion=bool(bake_ao_cavity),
+        occlusion_strength=float(occlusion_strength),
     )
     timings["export_glb"] = round(time.perf_counter() - t0, 3)
     timings["total"] = round(time.perf_counter() - t_total, 3)
@@ -980,7 +1450,7 @@ def bake_high_to_low_normal_map(
     glb_mb = round(Path(out_glb_path).stat().st_size / (1024 * 1024), 2)
     norm_mb = round(out_norm_p.stat().st_size / (1024 * 1024), 2)
     p95, p99 = (np.percentile(all_dists, [95, 99]).tolist() if len(all_dists) else [0.0, 0.0])
-    return {
+    res_dict: dict[str, Any] = {
         "method": "normal_map_4k",
         "timings": timings,
         "peak_vram_gb": peak_vram_gb,
@@ -1000,6 +1470,189 @@ def bake_high_to_low_normal_map(
         "normal_map_path": str(out_norm_p),
         "glb_size_mb": glb_mb,
         "normal_png_mb": norm_mb,
+        "has_ao_cavity": bool(bake_ao_cavity),
+    }
+    if mean_ao_val is not None:
+        res_dict["mean_ao"] = mean_ao_val
+    if ao_saved_path:
+        res_dict["ao_map_path"] = ao_saved_path
+    if cavity_saved_path:
+        res_dict["cavity_map_path"] = cavity_saved_path
+    if orm_saved_path:
+        res_dict["orm_map_path"] = orm_saved_path
+    return res_dict
+
+
+# ==================== SELF HIGH-POLY AO & CURVATURE CAVITY (NO RETOPOLOGY / NO KDTREE!) ====================
+
+def bake_self_highpoly_ao_cavity(
+    *,
+    mesh_glb_path: str | Path,
+    albedo_path: str | Path,
+    mr_path: str | Path,
+    out_ao_png: str | Path,
+    out_cavity_png: str | Path,
+    out_orm_png: str | Path,
+    out_glb_path: str | Path,
+    uv_resolution: int | None = None,
+    occlusion_strength: float = 0.78,
+    cavity_roughness_strength: float = 0.03,
+    gutter_margin_px: int = 16,
+    dome_res: int = 512,
+    chunk_texels: int = 262_144,
+) -> dict[str, Any]:
+    """Bake 4K/8K 26-dir CUDA Depth-Dome AO + seamless welded Curvature Cavity directly onto a High-Poly mesh.
+
+    Zero KDTree queries and zero retopology required! Position-welds UV-split vertices strictly for
+    curvature computation so SmartUV seams never create false ridges.
+    """
+    t_total = time.perf_counter()
+    timings: dict[str, float] = {}
+
+    t0 = time.perf_counter()
+    mesh = load_single_trimesh(mesh_glb_path)
+    if getattr(mesh.visual, "uv", None) is None:
+        raise ValueError(f"High-poly mesh {mesh_glb_path} has no UV coordinates")
+
+    albedo_img = Image.open(albedo_path).convert("RGB")
+    mr_img = Image.open(mr_path).convert("RGB")
+    res = int(uv_resolution or albedo_img.width)
+    if albedo_img.size != (res, res):
+        albedo_img = albedo_img.resize((res, res), Image.Resampling.LANCZOS)
+    if mr_img.size != (res, res):
+        mr_img = mr_img.resize((res, res), Image.Resampling.BILINEAR)
+
+    v = np.asarray(mesh.vertices, dtype=np.float32)
+    f = np.asarray(mesh.faces, dtype=np.int64)
+    uv = np.asarray(mesh.visual.uv, dtype=np.float32)
+    n_v = compute_position_welded_normals(v, f)
+    timings["load"] = round(time.perf_counter() - t0, 3)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats()
+
+    # 1. Seamless vertex curvature on position-welded topology (no UV-seam artifacts, no KDTree!)
+    t0 = time.perf_counter()
+    span = max(float(np.ptp(v, axis=0).max()), 1e-6)
+    v_min = v.min(axis=0).astype(np.float64)
+    q = np.round((v.astype(np.float64) - v_min) / span * 2_000_000.0).astype(np.int64)
+    _, first_idx, inv_idx = np.unique(q, axis=0, return_index=True, return_inverse=True)
+    inv_idx = inv_idx.reshape(-1)
+    v_u = v[first_idx]
+    n_u = n_v[first_idx]
+    f_u = inv_idx[f]
+    cav_u = compute_highpoly_vertex_cavity(v_u, f_u, n_u, device)
+    cav_v = cav_u[inv_idx].astype(np.float32)
+    ao_dome = build_ortho_depth_dome_cuda(v, f, n_dirs=26, dome_res=int(dome_res), device=device)
+    timings["ao_cavity_prep"] = round(time.perf_counter() - t0, 3)
+
+    # 2. Chunked deterministic UV rasterization at 4K / 8K
+    t0 = time.perf_counter()
+    surface, rast_stats = fast_rasterize_uv_surface(uv, f, v, n_v, res, device)
+    valid_mask = surface["valid"]
+    flat_idx = surface["flat_idx"].astype(np.int64)
+    face_ids = surface["face_id_flat"]
+    bary = surface["bary_flat"]
+    p_texels = surface["position_flat"]
+    n_texels = surface["normal_flat"]
+    timings["uv_rasterize"] = round(time.perf_counter() - t0, 3)
+
+    # 3. Evaluate Dome AO + barycentric welded Cavity in bounded GPU chunks (<1.2 GB VRAM at 8K!)
+    t0 = time.perf_counter()
+    n_cov = len(flat_idx)
+    baked_ao_flat = np.full(n_cov, 255, dtype=np.uint8)
+    baked_cav_flat = np.full(n_cov, 128, dtype=np.uint8)
+    cav_v_t = torch.as_tensor(cav_v, device=device, dtype=torch.float32)
+    f_t = torch.as_tensor(f, device=device, dtype=torch.int64)
+
+    with torch.no_grad():
+        for st in range(0, n_cov, int(chunk_texels)):
+            en = min(st + int(chunk_texels), n_cov)
+            p_b = torch.as_tensor(p_texels[st:en], device=device, dtype=torch.float32)
+            n_b = F.normalize(torch.as_tensor(n_texels[st:en], device=device, dtype=torch.float32), dim=-1)
+            fid_b = torch.as_tensor(face_ids[st:en], device=device, dtype=torch.int64)
+            w_b = torch.as_tensor(bary[st:en], device=device, dtype=torch.float32)
+            fv_b = f_t[fid_b]
+            cav_b = (
+                cav_v_t[fv_b[:, 0]] * w_b[:, 0]
+                + cav_v_t[fv_b[:, 1]] * w_b[:, 1]
+                + cav_v_t[fv_b[:, 2]] * w_b[:, 2]
+            )
+            dome_ao = sample_depth_dome_ao_cuda(p_b, n_b, ao_dome)
+            micro_ao = torch.clamp(1.0 + torch.clamp(cav_b, max=0.0) * 0.45, 0.38, 1.0)
+            full_ao = torch.clamp(dome_ao * micro_ao, 0.05, 1.0)
+            baked_ao_flat[st:en] = torch.clamp(torch.round(full_ao * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
+            baked_cav_flat[st:en] = torch.clamp(torch.round((cav_b * 0.5 + 0.5) * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
+
+    del cav_v_t, f_t, ao_dome
+    peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 2) if device.type == "cuda" else 0.0
+    if device.type == "cuda":
+        torch.cuda.empty_cache()
+    timings["cuda_self_ao_cavity"] = round(time.perf_counter() - t0, 3)
+
+    # 4. Assemble & tiled chart-safe gutter dilate AO, Cavity, and ORM (R=AO, G=Roughness+micro-cavity, B=Metallic)
+    t0 = time.perf_counter()
+    ao_map = np.full((res, res), 255, dtype=np.uint8)
+    ao_map.reshape(-1)[flat_idx] = baked_ao_flat
+    ao_map = dilate_rgb_gutters_chart_safe(ao_map[..., None], valid_mask, margin_px=gutter_margin_px)[..., 0]
+
+    cav_map = np.full((res, res), 128, dtype=np.uint8)
+    cav_map.reshape(-1)[flat_idx] = baked_cav_flat
+    cav_map = dilate_rgb_gutters_chart_safe(cav_map[..., None], valid_mask, margin_px=gutter_margin_px)[..., 0]
+
+    p_ao = Path(out_ao_png)
+    p_ao.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(ao_map, mode="L").save(p_ao)
+
+    p_cav = Path(out_cavity_png)
+    p_cav.parent.mkdir(parents=True, exist_ok=True)
+    Image.fromarray(cav_map, mode="L").save(p_cav)
+
+    mr_np = np.asarray(mr_img, dtype=np.uint8).copy()
+    if cavity_roughness_strength > 1e-4:
+        cav_signed = (cav_map.astype(np.float32) - 128.0) / 127.0
+        r_f = mr_np[..., 1].astype(np.float32) / 255.0
+        mr_np[..., 1] = np.clip(np.round(np.clip(r_f - float(cavity_roughness_strength) * cav_signed, 0.04, 1.0) * 255.0), 0, 255).astype(np.uint8)
+    mr_np[..., 0] = ao_map
+    orm_img = Image.fromarray(mr_np, mode="RGB")
+    p_orm = Path(out_orm_png)
+    p_orm.parent.mkdir(parents=True, exist_ok=True)
+    orm_img.save(p_orm)
+    timings["gutter_and_png"] = round(time.perf_counter() - t0, 3)
+
+    # 5. Re-export GLB directly on original High-Poly mesh with occlusionTexture ORM (no normal map needed!)
+    t0 = time.perf_counter()
+    export_pbr_glb_with_normals_and_tangents(
+        out_path=out_glb_path,
+        vertices=v,
+        faces=f,
+        uv_trimesh=uv,
+        normals=n_v,
+        albedo_img=albedo_img,
+        mr_img=orm_img,
+        normal_img=None,
+        tangents=None,
+        has_occlusion=True,
+        occlusion_strength=float(occlusion_strength),
+    )
+    timings["export_glb"] = round(time.perf_counter() - t0, 3)
+    timings["total"] = round(time.perf_counter() - t_total, 3)
+
+    return {
+        "method": "self_highpoly_ao_cavity",
+        "timings": timings,
+        "peak_vram_gb": peak_vram_gb,
+        "uv_resolution": res,
+        "covered_texels": int(rast_stats["covered_texels"]),
+        "high_faces": int(len(f)),
+        "mean_ao": round(float(baked_ao_flat.mean() / 255.0), 4) if len(baked_ao_flat) else 1.0,
+        "has_ao_cavity": True,
+        "ao_map_path": str(p_ao),
+        "cavity_map_path": str(p_cav),
+        "orm_map_path": str(p_orm),
+        "glb_path": str(out_glb_path),
+        "glb_size_mb": round(Path(out_glb_path).stat().st_size / (1024 * 1024), 2),
     }
 
 
@@ -1016,6 +1669,7 @@ def transfer_pbr_to_highpoly_mesh(
     k_vertex_candidates: int = 12,
     k_seam_candidates: int = 48,
     max_uv_edge_threshold: float = 0.025,
+    has_occlusion: bool | None = None,
 ) -> dict[str, Any]:
     """Transfer 4K PBR UVs & textures from `low_tex_glb_path` onto full `1.5M` `high_mesh_path`."""
     t_total = time.perf_counter()
@@ -1366,8 +2020,9 @@ def transfer_pbr_to_highpoly_mesh(
     degenerate_uv_faces = int(np.count_nonzero(uv_area_px2 < 1e-4))
     timings["assemble_and_verify"] = round(time.perf_counter() - t0, 3)
 
-    # 4. Export full 1.5M-triangle textured `.glb`
+    # 4. Export full 1.5M-triangle textured `.glb` (explicit has_occlusion flag avoids heuristic R-channel false positives)
     t0 = time.perf_counter()
+    mr_has_ao = bool(has_occlusion) if has_occlusion is not None else False
     export_pbr_glb_with_normals_and_tangents(
         out_path=out_glb_path,
         vertices=all_v,
@@ -1378,6 +2033,8 @@ def transfer_pbr_to_highpoly_mesh(
         mr_img=mr_img,
         normal_img=None,
         tangents=None,
+        has_occlusion=mr_has_ao,
+        occlusion_strength=0.92,
     )
     timings["export_glb"] = round(time.perf_counter() - t0, 3)
     timings["total"] = round(time.perf_counter() - t_total, 3)

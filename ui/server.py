@@ -169,18 +169,31 @@ def _check_models_status(settings: dict[str, Any]) -> dict[str, Any]:
                 fallback_rmbg = Path(r"X:\_Models_3D\mira-scene-deps\RMBG-2.0")
                 if (fallback_rmbg / "model.safetensors").is_file():
                     local_dir = fallback_rmbg
-        exists = local_dir.is_dir() and (
-            any(local_dir.glob("*.json"))
-            or (local_dir / "model_index.json").is_file()
-            or (local_dir / "config.json").is_file()
-        )
+        if key == "ultratex":
+            req_files = (
+                "flux-2-klein-base-9b-fp8.safetensors",
+                "flux2-vae.safetensors",
+                "ultratex_flux2.safetensors",
+                "ultratex_flux2_mr.safetensors",
+                "ultratex_flux2_decoder.pt",
+                "ultratex-empty-flux2.pt",
+            )
+            exists = local_dir.is_dir() and all((local_dir / rf).is_file() for rf in req_files)
+        elif key == "upscale":
+            exists = local_dir.is_dir() and (local_dir / "4x-UltraSharp.pth").is_file()
+        else:
+            exists = local_dir.is_dir() and (
+                any(local_dir.glob("*.json"))
+                or (local_dir / "model_index.json").is_file()
+                or (local_dir / "config.json").is_file()
+            )
         size_gb = 0.0
         has_weights = False
         if local_dir.is_dir():
             for f in local_dir.rglob("*"):
                 if f.is_file():
                     size_gb += f.stat().st_size / (1024**3)
-                    if f.suffix in (".safetensors", ".bin"):
+                    if f.suffix in (".safetensors", ".bin", ".pth", ".pt"):
                         has_weights = True
         status[key] = {
             **info,
@@ -254,7 +267,8 @@ class WorkerManager:
         self._stderr_thread: threading.Thread | None = None
         self._ready_event = threading.Event()
         self._worker_env: dict[str, str] = {}
-        self.models_loaded: dict[str, bool] = {"geo": False, "tex": False}
+        self.models_loaded: dict[str, bool] = {"geo": False, "tex": False, "ultratex": False}
+        self.last_engine: str | None = None
 
     def _load_msvc_env(self) -> dict[str, str]:
         if hasattr(self, "_msvc_env_cache"):
@@ -424,7 +438,7 @@ class WorkerManager:
                 pass
             self.proc = None
             self.env_signature = None
-            self.models_loaded = {"geo": False, "tex": False}
+            self.models_loaded = {"geo": False, "tex": False, "ultratex": False}
 
     def kill(self) -> None:
         with self._lock:
@@ -631,6 +645,14 @@ def _run_geo_job_worker(
     WORKER.current_job = {"job_id": job_id, "kind": "geo", "mode": mode, "preset": preset_key}
 
     try:
+        if (
+            getattr(WORKER, "last_engine", None) == "ultratex"
+            and WORKER.proc is not None and WORKER.proc.poll() is None
+        ):
+            with WORKER._lock:
+                WORKER._kill_locked()
+        WORKER.last_engine = "geo"
+        WORKER.models_loaded = {"geo": True, "tex": False, "ultratex": False}
         res = WORKER.send_command("run_geo", {
             "params": params,
             "settings": settings,
@@ -651,7 +673,7 @@ def _run_geo_job_worker(
                 "repro": data.get("repro", ""),
             })
             meta = lib.organize_job_outputs(layout, meta)
-            WORKER.models_loaded = {"geo": bool(settings.get("keep_model_warm", True)), "tex": False}
+            WORKER.models_loaded = {"geo": bool(settings.get("keep_model_warm", True)), "tex": False, "ultratex": False}
             lib.save_meta(layout["root"], meta)
             lib.rebuild_index(backfill_thumbs=False)
             decorated = lib.decorate_item(meta, layout["root"])
@@ -933,7 +955,13 @@ def api_capabilities():
                 {
                     "method": "POST",
                     "path": "/api/tex/run",
-                    "body_fields": ["preset", "test_input_slug", "image_path", "mesh_path", "source_job_id", "source_mesh_job_id", "project", "title", "tags", "params"],
+                    "body_fields": ["preset", "test_input_slug", "image_path", "side_image_paths", "mesh_path", "source_job_id", "source_mesh_job_id", "project", "title", "tags", "params"],
+                    "returns": "{ ok: true, job_id }",
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/ultratex/run",
+                    "body_fields": ["preset", "test_input_slug", "image_path", "side_image_paths", "mesh_path", "source_job_id", "source_mesh_job_id", "project", "title", "tags", "params"],
                     "returns": "{ ok: true, job_id }",
                 },
                 {"method": "POST", "path": "/api/worker/unload"},
@@ -1314,6 +1342,9 @@ def run_geo(body: dict[str, Any]):
 
     settings = _effective_settings(load_studio_settings())
     mode = params.get("mode", "full")
+    tex_engine_req = str(params.get("tex_engine") or "kandinsky").lower()
+    if tex_engine_req == "ultratex" and mode != "full":
+        raise HTTPException(400, f"Движок UltraTex FLUX.2 поддерживает только режим 'full' (запрошен '{mode}').")
     image_path = str(body.get("image_path") or "").strip()
     source_job_id = str(params.get("source_job_id") or body.get("source_job_id") or "").strip()
     params["source_job_id"] = source_job_id
@@ -1423,6 +1454,9 @@ def run_tex(body: dict[str, Any]):
 
     settings = _effective_settings(load_studio_settings())
     mode = params.get("mode", "full")
+    tex_engine_req = str(params.get("tex_engine") or "kandinsky").lower()
+    if tex_engine_req == "ultratex" and mode != "full":
+        raise HTTPException(400, f"Движок UltraTex FLUX.2 поддерживает только режим 'full' (запрошен '{mode}').")
     image_path = str(body.get("image_path") or "").strip()
     mesh_path = str(body.get("mesh_path") or "").strip()
     source_job_id = str(params.get("source_job_id") or body.get("source_job_id") or "").strip()
@@ -1479,14 +1513,50 @@ def run_tex(body: dict[str, Any]):
         except Exception:
             pass
 
+    raw_side_paths = body.get("side_image_paths") if "side_image_paths" in body else (params.get("side_image_paths") or [])
+    if not isinstance(raw_side_paths, list):
+        raise HTTPException(400, "Поле 'side_image_paths' должно быть списком путей.")
+    cleaned_sides = [str(sp or "").strip() for sp in raw_side_paths if str(sp or "").strip()]
+    if len(cleaned_sides) not in (0, 3):
+        raise HTTPException(400, "Для режима Turnaround (4 стороны) передайте ровно 3 дополнительных изображения [Right, Back, Left] (или пустой список для 1 вида).")
+    saved_side_paths: list[str] = []
+    for s_idx, sp_str in enumerate(cleaned_sides, start=1):
+        if not Path(sp_str).is_file():
+            raise HTTPException(400, f"Файл бокового ракурса Turnaround не найден: {sp_str}")
+        dst_s = layout["input"] / f"side_{s_idx}{Path(sp_str).suffix.lower() or '.png'}"
+        try:
+            shutil.copy2(sp_str, dst_s)
+            saved_side_paths.append(str(dst_s))
+        except Exception:
+            saved_side_paths.append(sp_str)
+    params["side_image_paths"] = saved_side_paths
+
+    tex_engine_tag = str(params.get("tex_engine") or "kandinsky").lower()
+    extra_tags = ["pbr"]
+    is_supertex_job = bool(
+        tex_engine_tag != "ultratex"
+        and (
+            params.get("supertex_upscale_4x")
+            or params.get("supertex_hybrid_bake")
+            or params.get("bottom_cure")
+            or params.get("source_color_match")
+            or float(params.get("white_rim_px") or 0.0) > 0.0
+        )
+    )
+    if tex_engine_tag == "ultratex":
+        extra_tags.append("ultratex")
+    elif is_supertex_job:
+        extra_tags.append("supertex")
+
+    default_title_prefix = "UltraTex" if tex_engine_tag == "ultratex" else ("SuperTex" if "supertex" in extra_tags else "Tex")
     meta = {
         "schema_version": 2,
         "job_id": job_id,
-        "title": title or f"Tex {Path(mesh_path).stem} [{preset_key or mode}]",
+        "title": title or f"{default_title_prefix} {Path(mesh_path).stem} [{preset_key or mode}]",
         "project": lib.sanitize_slug(project, "default"),
         "preset": preset_key,
         "asset_group_id": asset_group_id,
-        "tags": sorted(set(tags + ["pbr"])),
+        "tags": sorted(set(tags + extra_tags)),
         "favorite": False,
         "rating": 0,
         "notes": "",
@@ -1495,6 +1565,7 @@ def run_tex(body: dict[str, Any]):
         "status": "running",
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
         "image_path": saved_input_path,
+        "side_image_paths": saved_side_paths,
         "mesh_path": mesh_path,
         "source_job_id": source_job_id,
         "source_mesh_job_id": source_mesh_job_id,
@@ -1507,16 +1578,35 @@ def run_tex(body: dict[str, Any]):
     }
     lib.save_meta(layout["root"], meta)
     WORKER.busy = True
-    WORKER.current_job = {"job_id": job_id, "kind": "tex", "mode": mode, "preset": preset_key}
+    WORKER.current_job = {"job_id": job_id, "kind": "tex", "tex_engine": tex_engine_tag, "mode": mode, "preset": preset_key}
 
     def _bg():
         try:
+            # VRAM safety: switching to/from UltraTex FLUX.2 always gets a FRESH worker process.
+            prev_engine = getattr(WORKER, "last_engine", None)
+            if (
+                WORKER.proc is not None and WORKER.proc.poll() is None
+                and prev_engine is not None and prev_engine != tex_engine_tag
+                and "ultratex" in (prev_engine, tex_engine_tag)
+            ):
+                BROKER.publish({"type": "stage", "stage": "worker_restart",
+                                "message": f"Смена движка {prev_engine} → {tex_engine_tag}: перезапуск GPU-воркера для чистой VRAM..."})
+                with WORKER._lock:
+                    WORKER._kill_locked()
+            WORKER.last_engine = tex_engine_tag
+            WORKER.models_loaded = {
+                "geo": False,
+                "tex": tex_engine_tag != "ultratex",
+                "ultratex": tex_engine_tag == "ultratex",
+            }
             res = WORKER.send_command("run_tex", {
+                "preset": preset_key,
                 "params": params,
                 "settings": settings,
                 "out_dir": str(layout["root"]),
                 "layout": {k: str(v) for k, v in layout.items()},
                 "image_path": saved_input_path,
+                "side_image_paths": saved_side_paths,
                 "mesh_path": mesh_path,
                 "source_dir": source_dir,
             }, settings)
@@ -1531,23 +1621,41 @@ def run_tex(body: dict[str, Any]):
                     "repro": data.get("repro", ""),
                 })
                 lib.organize_job_outputs(layout, meta)
-                WORKER.models_loaded = {"geo": False, "tex": bool(settings.get("keep_model_warm", True))}
+                keep_warm = bool(settings.get("keep_model_warm", True))
+                if mode == "rebake_def":
+                    WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
+                else:
+                    WORKER.models_loaded = {
+                        "geo": False,
+                        "tex": keep_warm and (tex_engine_tag != "ultratex"),
+                        "ultratex": keep_warm and (tex_engine_tag == "ultratex"),
+                    }
 
-                # Optional post-PBR High-Poly relief recovery BEFORE marking status='done' in metadata.json!
+                # Optional post-PBR High-Poly relief / Self-HighPoly AO+Cavity recovery BEFORE marking status='done'!
                 want_norm = bool(params.get("bake_normal_from_highpoly", True))
+                want_ao_cavity = bool(params.get("bake_ao_cavity", True))
                 want_hp = bool(params.get("export_highpoly_pbr", False))
-                if want_norm or want_hp:
+                if want_norm or want_hp or want_ao_cavity:
                     lib.save_meta(layout["root"], meta)  # still status='running' while enhancing
                     low_fc = int(((meta.get("mesh_stats") or {}).get("textured") or {}).get("faces") or 0)
                     hp_cand, _, _ = _find_highpoly_sculpt_for_tex_job(
                         job_id, min_faces=max(int(low_fc * 1.35), 180_000)
                     )
-                    if hp_cand is not None and hp_cand.is_file():
+                    has_hp = hp_cand is not None and hp_cand.is_file()
+                    want_self_ao = (not has_hp) and want_ao_cavity and low_fc >= 250_000
+                    if (has_hp and (want_norm or want_hp)) or want_self_ao:
+                        # Unload warm DiT from worker GPU before running 1.5M-face CUDA Normal/AO baker in server!
+                        if WORKER.proc is not None and WORKER.proc.poll() is None:
+                            try:
+                                WORKER.send_command("unload", {}, settings, timeout=60)
+                                WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
+                            except Exception:
+                                pass
                         try:
                             _enhance_tex_job_with_highpoly_sync(
                                 job_id=job_id,
-                                bake_normal=want_norm,
-                                transfer_highpoly=want_hp,
+                                bake_normal=want_norm if has_hp else False,
+                                transfer_highpoly=want_hp if has_hp else False,
                                 render_comparison=False,
                                 settings=settings,
                             )
@@ -1579,6 +1687,18 @@ def run_tex(body: dict[str, Any]):
 
     threading.Thread(target=_bg, daemon=True).start()
     return {"ok": True, "job_id": job_id}
+
+
+@app.post("/api/ultratex/run")
+def run_ultratex(body: dict[str, Any]):
+    """Dedicated endpoint for Standalone UltraTex FLUX.2 + GPU 4K Hybrid texturing."""
+    merged_body = dict(body or {})
+    if not (merged_body.get("preset") or "").strip():
+        merged_body["preset"] = "ultratex_hero_4k"
+    p_in = dict(merged_body.get("params") or {})
+    p_in["tex_engine"] = "ultratex"
+    merged_body["params"] = p_in
+    return run_tex(merged_body)
 
 
 def _find_highpoly_sculpt_for_tex_job(tex_job_id: str, min_faces: int = 200_000) -> tuple[Path | None, str, int]:
@@ -1616,6 +1736,7 @@ def _enhance_tex_job_with_highpoly_sync(
 ) -> dict[str, Any]:
     from ui.highpoly_pbr import (
         bake_high_to_low_normal_map,
+        bake_self_highpoly_ao_cavity,
         render_macro_comparison_sheet,
         transfer_pbr_to_highpoly_mesh,
     )
@@ -1647,9 +1768,7 @@ def _enhance_tex_job_with_highpoly_sync(
         high_path, src_high_jid, high_faces = _find_highpoly_sculpt_for_tex_job(
             job_id, min_faces=max(int(low_faces * 1.35), 180_000)
         )
-    if high_path is None or not high_path.is_file():
-        raise FileNotFoundError("Для этой модели не найден High-Poly скульпт (>180k граней) для переноса микрорельефа.")
-
+    want_ao_cavity = bool((meta.get("params") or {}).get("bake_ao_cavity", True))
     d_tex = job_dir / "textures"
     d_prev = job_dir / "preview"
     d_tex.mkdir(parents=True, exist_ok=True)
@@ -1657,17 +1776,78 @@ def _enhance_tex_job_with_highpoly_sync(
 
     arts = dict(meta.get("artifacts") or {})
     hp_stats = dict(meta.get("highpoly_pbr_stats") or {})
-    hp_stats["source_highpoly_job_id"] = src_high_jid
-
     out_norm_png = d_tex / "baked_normal.png"
+    out_ao_png = d_tex / "baked_ao.png"
+    out_cavity_png = d_tex / "baked_cavity.png"
+    out_orm_png = d_tex / "baked_orm.png"
+    out_alb_cav_png = d_tex / "baked_albedo_cavity.png"
     out_norm_glb = d_tex / "textured_normal_4k.glb"
     out_hp_glb = d_tex / "highpoly_textured_4k.glb"
+
+    if high_path is None or not high_path.is_file():
+        if low_faces >= 250_000 and want_ao_cavity and not high_job_id.strip():
+            uv_target = int((meta.get("params") or {}).get("uv_resolution") or 0) or None
+            lbl_k = f"{(uv_target // 1024)}K" if uv_target else "native"
+            BROKER.publish({
+                "type": "stage",
+                "stage": "self_highpoly_orm",
+                "message": f"Запекание {lbl_k} Self-AO + Cavity прямо на High-Poly ({low_faces:,} △)...",
+            })
+            self_orm = bake_self_highpoly_ao_cavity(
+                mesh_glb_path=low_glb,
+                albedo_path=albedo_p,
+                mr_path=mr_p,
+                out_ao_png=out_ao_png,
+                out_cavity_png=out_cavity_png,
+                out_orm_png=out_orm_png,
+                out_glb_path=low_glb,
+                uv_resolution=uv_target,
+                chunk_texels=262_144,
+            )
+            if out_ao_png.is_file():
+                arts["baked_ao"] = str(out_ao_png)
+            if out_cavity_png.is_file():
+                arts["baked_cavity"] = str(out_cavity_png)
+            if out_orm_png.is_file():
+                arts["baked_orm"] = str(out_orm_png)
+            hp_stats["mode"] = "self_highpoly"
+            hp_stats["self_highpoly_orm"] = self_orm
+            hp_stats["high_faces"] = low_faces
+            if meta.get("thumb_source") != "viewer_snapshot":
+                from ui.preview_renderer import render_mesh_preview
+
+                eff_settings = settings or _effective_settings(load_studio_settings())
+                BROKER.publish({
+                    "type": "stage",
+                    "stage": "preview_render",
+                    "message": "Обновление PBR-превью с Self-AO/Cavity...",
+                })
+                prev_res = render_mesh_preview(
+                    low_glb,
+                    sheet_path=d_prev / "pbr_sheet.png",
+                    thumb_path=d_prev / "thumb.png",
+                    mode="pbr",
+                    blender_path=eff_settings.get("blender_path") or None,
+                )
+                if prev_res.get("ok"):
+                    arts["pbr_sheet"] = str(d_prev / "pbr_sheet.png")
+                    arts["thumb"] = str(d_prev / "thumb.png")
+                    meta["thumb_source"] = "pbr_sheet_34"
+            meta["artifacts"] = arts
+            meta["highpoly_pbr_stats"] = hp_stats
+            lib.save_meta(job_dir, meta)
+            lib.rebuild_index(backfill_thumbs=False)
+            return lib.decorate_item(meta, job_dir)
+        raise FileNotFoundError("Для этой модели не найден High-Poly скульпт (>180k граней) для переноса микрорельефа.")
+
+    hp_stats["source_highpoly_job_id"] = src_high_jid
+    ao_baked_this_run = False
 
     if bake_normal:
         BROKER.publish({
             "type": "stage",
             "stage": "normal_bake_4k",
-            "message": f"Запекание 4K Normal Map с High-Poly ({high_faces:,} △ → {low_faces:,} △)...",
+            "message": f"Запекание 4K Normal + AO/Cavity с High-Poly ({high_faces:,} △ → {low_faces:,} △)...",
         })
         m1 = bake_high_to_low_normal_map(
             high_mesh_path=high_path,
@@ -1676,9 +1856,27 @@ def _enhance_tex_job_with_highpoly_sync(
             mr_path=mr_p,
             out_normal_png=out_norm_png,
             out_glb_path=out_norm_glb,
+            bake_ao_cavity=want_ao_cavity,
+            out_ao_png=out_ao_png if want_ao_cavity else None,
+            out_cavity_png=out_cavity_png if want_ao_cavity else None,
+            out_orm_png=out_orm_png if want_ao_cavity else None,
+            out_albedo_cavity_png=out_alb_cav_png if want_ao_cavity else None,
         )
         arts["baked_normal"] = str(out_norm_png)
         arts["textured_normal_glb"] = str(out_norm_glb)
+        if want_ao_cavity and out_ao_png.is_file():
+            arts["baked_ao"] = str(out_ao_png)
+            ao_baked_this_run = True
+        else:
+            arts.pop("baked_ao", None)
+        if want_ao_cavity and out_cavity_png.is_file():
+            arts["baked_cavity"] = str(out_cavity_png)
+        else:
+            arts.pop("baked_cavity", None)
+        if want_ao_cavity and out_orm_png.is_file():
+            arts["baked_orm"] = str(out_orm_png)
+        else:
+            arts.pop("baked_orm", None)
         hp_stats["method1_normal_4k"] = m1
         hp_stats["high_faces"] = m1["high_faces"]
 
@@ -1688,12 +1886,16 @@ def _enhance_tex_job_with_highpoly_sync(
             "stage": "highpoly_uv_transfer",
             "message": f"Бесшовный перенос 4K PBR UV на High-Poly ({high_faces:,} △)...",
         })
+        use_ao_for_hp = bool(want_ao_cavity and (ao_baked_this_run or (not bake_normal and out_orm_png.is_file())))
+        alb_for_hp = out_alb_cav_png if (use_ao_for_hp and out_alb_cav_png.is_file()) else albedo_p
+        mr_for_hp = out_orm_png if (use_ao_for_hp and out_orm_png.is_file()) else mr_p
         m2 = transfer_pbr_to_highpoly_mesh(
             high_mesh_path=high_path,
             low_tex_glb_path=low_glb,
-            albedo_path=albedo_p,
-            mr_path=mr_p,
+            albedo_path=alb_for_hp,
+            mr_path=mr_for_hp,
             out_glb_path=out_hp_glb,
+            has_occlusion=use_ao_for_hp,
         )
         arts["highpoly_textured_glb"] = str(out_hp_glb)
         hp_stats["method2_highpoly_4k"] = m2
@@ -1769,6 +1971,12 @@ def enhance_tex_highpoly(body: dict[str, Any]):
 
     def _bg():
         try:
+            if WORKER.proc is not None and WORKER.proc.poll() is None:
+                try:
+                    WORKER.send_command("unload", {}, settings, timeout=60)
+                    WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
+                except Exception:
+                    pass
             item = _enhance_tex_job_with_highpoly_sync(
                 job_id=job_id,
                 bake_normal=bake_normal,
@@ -1796,7 +2004,7 @@ def worker_unload():
     if WORKER.proc is not None and WORKER.proc.poll() is None:
         settings = load_studio_settings()
         WORKER.send_command("unload", {}, settings, timeout=60)
-        WORKER.models_loaded = {"geo": False, "tex": False}
+        WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
     return {"ok": True}
 
 
@@ -1902,6 +2110,8 @@ def hf_download(body: dict[str, Any]):
     key = body.get("key")
     if key not in HF_REPOS:
         raise HTTPException(400, "Неизвестная модель.")
+    if HF_REPOS[key].get("local_only"):
+        raise HTTPException(400, f"Модель '{key}' поставляется локально в папке models/ и не скачивается с HF Hub.")
     settings = load_studio_settings()
     info = HF_REPOS[key]
     target_dir = _repo_local_path(key, settings)

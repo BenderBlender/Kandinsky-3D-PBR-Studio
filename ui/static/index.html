@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Kandinsky3D Studio — 3D Workspace</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232dd4bf'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b0f19'/%3E%3Cpath d='M32 11L51 22v20L32 53 13 42V22z' fill='none' stroke='url(%23g)' stroke-width='4.5'/%3E%3Cpath d='M32 11v21m0 0l19-10M32 32L13 22' stroke='url(%23g)' stroke-width='3' opacity='.65'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css?v=3.9" />
+  <link rel="stylesheet" href="/static/style.css?v=4.2" />
   <script type="importmap">
     {
       "imports": {
@@ -78,9 +78,13 @@
           <span class="rail-ico">◇</span>
           <span class="rail-lbl">Ретопо</span>
         </button>
-        <button class="rail-btn" data-stage="texture" title="3. PBR-текстурирование и перепекание DEF">
+        <button class="rail-btn" data-stage="texture" title="3. Kandinsky3D-tex + SuperTex 4K PBR-текстурирование">
           <span class="rail-ico">🎨</span>
           <span class="rail-lbl">Текстура</span>
+        </button>
+        <button class="rail-btn" data-stage="ultratex" title="3B. Автономный UltraTex FLUX.2 + CUDA 4K Hybrid">
+          <span class="rail-ico">⚡</span>
+          <span class="rail-lbl">UltraTex</span>
         </button>
         <button class="rail-btn" data-stage="export" title="4. Скачать GLB / OBJ / STL / ZIP и PBR-карты">
           <span class="rail-ico">⬇</span>
@@ -209,7 +213,10 @@
         <div class="studio-block">
           <div class="block-head">
             <span>PBR Текстура &amp; High-Poly рельеф</span>
-            <button type="button" class="btn-link" id="btnGoTextureStage" title="Открыть полные настройки PBR для готовых моделей">Вкладка «Текстура» →</button>
+            <div style="display:flex;gap:8px">
+              <button type="button" class="btn-link" id="btnGoTextureStage" title="Настройки Kandinsky SuperTex 4K">SuperTex →</button>
+              <button type="button" class="btn-link" id="btnGoUltraTexStage" title="Автономный движок UltraTex FLUX.2">⚡ UltraTex →</button>
+            </div>
           </div>
           <label class="switch-label">
             <input type="checkbox" id="geoAutoChainPbr" />
@@ -217,18 +224,19 @@
           </label>
           <div id="geoAutoPbrOptions" class="sub-box" style="display:flex;flex-direction:column;gap:6px;padding:8px 9px">
             <div class="field">
-              <div class="field-label">Качество PBR (при авто-цикле)</div>
+              <div class="field-label">Движок и качество PBR (при авто-цикле)</div>
               <select id="geoAutoTexPreset">
-                <option value="tex_balanced_2k">✦ Стандарт 2K (~90с)</option>
-                <option value="tex_hero_2k">👑 Hero 2K — 35 шагов (~125с)</option>
-                <option value="tex_ultra_4k" selected>💎 Ультра 4K — 4096×4096 (~200с)</option>
-                <option value="tex_metal_armor">⚙ Металл и доспехи 2K</option>
-                <option value="tex_organic_face">🧬 Лицо и органика 2K</option>
+                <option value="tex_supertex_4k" selected>👑 SuperTex 4K — 4× AI + 4K Hybrid (~210с)</option>
+                <option value="ultratex_hero_4k">⚡ UltraTex FLUX.2 1536 — +45° + 4K Hybrid (~145с)</option>
+                <option value="ultratex_max_2k">🔥 UltraTex FLUX.2 Max 2048 — 10×2K (~230с)</option>
+                <option value="tex_ultra_4k">💎 Kandinsky Ультра 4K — базовый (~200с)</option>
+                <option value="tex_hero_2k">✦ Kandinsky Hero 2K — 35 шагов (~125с)</option>
+                <option value="tex_balanced_2k">⚖ Kandinsky Стандарт 2K (~90с)</option>
               </select>
             </div>
-            <label class="switch-label" title="Запекает 4K карту нормалей (OpenGL +Y) с High-Poly скульпта в лёгкий ~120k .glb">
+            <label class="switch-label" title="Запекает 4K карту нормалей (OpenGL +Y), 4K AO (26 орто-проекций глубины 384² CUDA) и Cavity с High-Poly скульпта в лёгкий ~120k .glb">
               <input type="checkbox" id="geoChainMethod1Normal" checked />
-              <span><b>★ Метод 1 · +4K Normal Map</b> <span class="hint">(игры / WebGL)</span></span>
+              <span><b>★ Метод 1 · +4K Normal + 4K AO/Cavity</b> <span class="hint">(игры / WebGL)</span></span>
             </label>
             <label class="switch-label" title="Бесшовно переносит 4K UV и PBR-карты прямо на оригинальную 1.5M геометрию без упрощения полигонов">
               <input type="checkbox" id="geoChainMethod2Highpoly" />
@@ -489,7 +497,7 @@
           <!-- Smart High-Poly Auto-Retopo Guard -->
           <div id="texHighPolyGuard" class="smart-guard-box hidden">
             <label class="switch-label">
-              <input type="checkbox" id="texAutoRetopo100k" checked />
+              <input type="checkbox" id="texAutoRetopo100k" />
               <span><b>⚡ Авто-ретопо до 100k (~10с) перед PBR</b></span>
             </label>
             <div class="hint" style="margin-top:3px">У выбранной сетки много полигонов — быстрая пересборка в 100k ускорит UV-развёртку <code>xatlas</code> в 5–10 раз.</div>
@@ -566,6 +574,7 @@
                 <option value="1024">1024 × 1024 (1K)</option>
                 <option value="2048" selected>2048 × 2048 (2K)</option>
                 <option value="4096">4096 × 4096 (4K)</option>
+                <option value="8192">8192 × 8192 (8K Ultra)</option>
               </select>
             </div>
             <div class="field">
@@ -582,7 +591,39 @@
           </div>
         </div>
 
-        <!-- High-Poly Relief Recovery (Method 1: 4K Normal Map vs Method 2: 1.5M UV Transfer) -->
+        <!-- SuperTex 4K AI & Seam Upgrades for Kandinsky3D-tex -->
+        <div class="studio-block supertex-highlight-block">
+          <div class="block-head">
+            <span>👑 SuperTex 4K Улучшения</span>
+            <span class="badge badge-ok">4× AI + ЦВЕТ</span>
+          </div>
+          <label class="switch-label" title="4x-UltraSharp RRDBNet апскейлит все 6 ракурсов CogView4 до 2048×2048 перед запеканием в 4K UV, убирая размытие пор и декалей">
+            <input type="checkbox" id="tex_supertex_upscale_4x" />
+            <span><b>4× AI UltraSharp ракурсов</b> <span class="hint">(512→2048px до UV)</span></span>
+          </label>
+          <label class="switch-label" title="Двухполосное частотное CUDA-запекание (мягкий тон cos^6.5 + резкие поры first_wins=2.0) и снятие белой каймы 12px по контуру">
+            <input type="checkbox" id="tex_supertex_hybrid_bake" />
+            <span><b>CUDA 4K Частотное сшивание</b> <span class="hint">(без белой каймы)</span></span>
+          </label>
+          <label class="switch-label" title="Сегментная коррекция CIE Lab выравнивает тёмный провал нижнего вида по 4 боковым видам">
+            <input type="checkbox" id="tex_bottom_cure" />
+            <span><b>«Сторож низа» (CIE Lab)</b> <span class="hint">(лечит тёмный низ)</span></span>
+          </label>
+          <label class="switch-label" title="Непроективная 1D PCHIP-калибровка яркости по SH9 de-lit референсу (убирает пересвет, не двоит геометрию и не запекает тени)">
+            <input type="checkbox" id="tex_photometric_calibration" checked />
+            <span><b>SH9 De-lit фотометрия</b> <span class="hint">(без пересвета, 0% двоен.)</span></span>
+          </label>
+          <label class="switch-label" title="Физический фильтр PBR: убирает медную фольгу/ложный металл с ткани, кожи и волос, сохраняя нейтральную сталь и латунь">
+            <input type="checkbox" id="tex_material_regularization" checked />
+            <span><b>PBR-регуляризатор материалов</b> <span class="hint">(ткань/кожа ≠ металл)</span></span>
+          </label>
+          <label class="switch-label" title="Опционально: переносит пиксели 2D-арта через 3D-подбор камеры (az/el/fov) и строгий Lab-гейт совпадения. Включайте только если 3D-силуэт очень близок к 2D-арту.">
+            <input type="checkbox" id="tex_source_color_match" />
+            <span><b>«Цвет с исходника»</b> <span class="hint">(опц., 3D-камера + Lab-гейт)</span></span>
+          </label>
+        </div>
+
+        <!-- High-Poly Relief Recovery (Method 1: 4K Normal + AO/Cavity vs Method 2: 1.5M UV Transfer) -->
         <div class="studio-block">
           <div class="block-head">
             <span>Детализация с High-Poly скульпта</span>
@@ -592,12 +633,16 @@
             <input type="checkbox" id="tex_bake_normal_from_highpoly" checked />
             <span><b>Метод 1 · 4K Normal Map</b> <span class="hint">(~11с · игры / WebGL ★)</span></span>
           </label>
+          <label class="switch-label" title="Дополнительно запекает физический 4K Ambient Occlusion (26 орто-проекций глубины 384² CUDA) и 1.5M микро-кривизну Cavity в glTF ORM">
+            <input type="checkbox" id="tex_bake_ao_cavity" checked />
+            <span><b>+ 4K Ambient Occlusion &amp; Cavity</b> <span class="hint">(глубина шрамов/складок)</span></span>
+          </label>
           <label class="switch-label" title="Бесшовно переносит 4K UV и PBR-карты прямо на оригинальную 1.5M геометрию без упрощения полигонов (для кино и макро-рендера)">
             <input type="checkbox" id="tex_export_highpoly_pbr" />
             <span><b>Метод 2 · High-Poly 1.5M PBR</b> <span class="hint">(~8с · честные 1.5M △)</span></span>
           </label>
           <button type="button" class="btn btn-sm btn-primary hidden" id="btnEnhanceExistingPbr" style="margin-top:4px">
-            ⚡ Собрать 4K Normal + 1.5M PBR для активной модели
+            ⚡ Собрать 4K Normal/AO + 1.5M PBR для активной модели
           </button>
         </div>
 
@@ -670,6 +715,15 @@
                 <label class="switch-label"><input type="checkbox" id="tex_save_tex_latents" checked /> <span>Кэш UV + passes</span></label>
                 <label class="switch-label"><input type="checkbox" id="tex_save_sheets" checked /> <span>6-view листы</span></label>
               </div>
+              <div class="field-row">
+                <label class="switch-label"><input type="checkbox" id="tex_vae_tiling" checked /> <span>VAE Tiling (Hi-Res)</span></label>
+                <label class="switch-label"><input type="checkbox" id="tex_clamp_dynamic_shift" checked /> <span>Clamp Shift &gt;1536</span></label>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">Белая кайма px</div><input type="number" id="tex_white_rim_px" value="0" step="1" min="0" max="32" /></div>
+                <div class="field"><div class="field-label">first_wins</div><input type="number" id="tex_hybrid_first_wins" value="2.0" step="0.2" min="1.0" max="5.0" /></div>
+                <div class="field"><div class="field-label">Сила исходн.</div><input type="number" id="tex_source_color_strength" value="0.90" step="0.05" min="0.0" max="1.0" /></div>
+              </div>
             </div>
           </details>
 
@@ -686,6 +740,209 @@
               <div class="field-row-6" id="texOwnerFactors"></div>
               <div class="field-label">cosine_thresholds (°)</div>
               <div class="field-row-6" id="texCosThresholds"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+
+      <!-- ========== STAGE 3B: STANDALONE ULTRATEX FLUX.2 + GPU 4K HYBRID ========== -->
+      <div class="left-scroll hidden" id="stage-ultratex">
+        <div class="studio-block ultratex-banner-block">
+          <div class="block-head">
+            <span>⚡ Автономный движок UltraTex FLUX.2</span>
+            <span class="badge badge-ultratex">9B FP8 · LOCAL</span>
+          </div>
+          <div class="hint">Полностью автономный генератор 4K PBR-текстур на базе <b>FLUX.2-Klein-9B FP8</b> + 2-проходный риг <code>+45°/+15°</code> с маской «пурпур» + CUDA 4K Hybrid запекатель (без вызова старой 3D Studio и WSL).</div>
+        </div>
+
+        <!-- Target 3D Mesh -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Целевой 3D-меш</span>
+            <button type="button" class="btn-link" id="btnUtPickMesh">Свой .GLB/.OBJ</button>
+            <input type="file" id="utMeshInput" accept=".glb,.gltf,.obj,.ply" class="hidden" />
+          </div>
+          <div id="utActiveMeshCard" class="target-model-card"></div>
+          <div id="utHighPolyGuard" class="smart-guard-box hidden">
+            <label class="switch-label">
+              <input type="checkbox" id="utAutoRetopo100k" />
+              <span><b>⚡ Авто-ретопо до 100k (~10с) перед UltraTex</b></span>
+            </label>
+            <div class="hint" style="margin-top:3px">Быстрая пересборка в 100k ускорит UV-развёртку, а микрорельеф 1.5M вернётся через 4K Normal + AO/Cavity.</div>
+          </div>
+        </div>
+
+        <!-- Reference Mode: 1 Side (Front) vs 4 Sides (Turnaround) -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Референс (1 вид или 4 стороны)</span>
+            <button type="button" class="btn-link" id="btnUtUseModelImg">Из модели</button>
+          </div>
+          <div class="segmented-toggle full-seg" id="utSidesSeg">
+            <button type="button" class="active" data-utsides="1">1 вид (Front)</button>
+            <button type="button" data-utsides="4">4 стороны (Turnaround)</button>
+          </div>
+
+          <!-- Front reference dropzone -->
+          <div class="dropzone dropzone-compact" id="utDropzoneFront">
+            <div class="dropzone-placeholder" id="utDropHintFront">
+              <div class="dz-main">Front (0°) — авто из модели или перетащите</div>
+            </div>
+            <img id="utImgPreviewFront" class="hidden" alt="front ref" />
+            <div class="dropzone-meta hidden" id="utImgMetaFront"></div>
+            <input type="file" id="utFileInputFront" accept="image/*" class="hidden" />
+          </div>
+
+          <!-- Extra 3 turnaround sides (Right 90, Back 180, Left 270) -->
+          <div id="utTurnaroundGrid" class="turnaround-3grid hidden">
+            <div class="mini-side-dz" id="utDzRight">
+              <span class="msd-tag">Right 90°</span>
+              <div class="msd-hint" id="utHintRight">+ Справа</div>
+              <img id="utPrevRight" class="hidden" alt="right" />
+              <input type="file" id="utInputRight" accept="image/*" class="hidden" />
+            </div>
+            <div class="mini-side-dz" id="utDzBack">
+              <span class="msd-tag">Back 180°</span>
+              <div class="msd-hint" id="utHintBack">+ Сзади</div>
+              <img id="utPrevBack" class="hidden" alt="back" />
+              <input type="file" id="utInputBack" accept="image/*" class="hidden" />
+            </div>
+            <div class="mini-side-dz" id="utDzLeft">
+              <span class="msd-tag">Left 270°</span>
+              <div class="msd-hint" id="utHintLeft">+ Слева</div>
+              <img id="utPrevLeft" class="hidden" alt="left" />
+              <input type="file" id="utInputLeft" accept="image/*" class="hidden" />
+            </div>
+          </div>
+
+          <div class="inline-switch-row">
+            <label class="switch-label"><input type="checkbox" id="ut_remove_background" /> <span>Удалить фон (RMBG-2.0)</span></label>
+            <span class="hint">Авто для RGB</span>
+          </div>
+        </div>
+
+        <!-- UltraTex Presets & Resolution -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Пресет UltraTex FLUX.2</span>
+            <span class="hint" id="utEstBadge">~140с · 17.2 GB</span>
+          </div>
+          <div class="preset-tile-grid" id="utQuickPresets"></div>
+          <div id="utPresetCard" class="preset-summary-line"></div>
+
+          <div class="field-row" style="margin-top:4px">
+            <div class="field">
+              <div class="field-label">Разрешение ракурса</div>
+              <select id="ut_ultratex_resolution">
+                <option value="1024">1024 × 1024 (Fast)</option>
+                <option value="1536" selected>1536 × 1536 (Hero ★)</option>
+                <option value="2048">2048 × 2048 (Max 2K)</option>
+              </select>
+            </div>
+            <div class="field">
+              <div class="field-label">Атлас UV</div>
+              <select id="ut_uv_resolution">
+                <option value="2048">2048 × 2048 (2K)</option>
+                <option value="4096" selected>4096 × 4096 (4K ★)</option>
+                <option value="8192">8192 × 8192 (8K Ultra)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <div class="field-label">Seed <button class="btn-icon-inline" type="button" id="utRandSeed">🎲</button></div>
+              <input type="number" id="ut_seed" value="42" />
+            </div>
+            <div class="field">
+              <div class="field-label">Шаги FLUX.2</div>
+              <input type="number" id="ut_num_inference_steps" value="22" min="8" max="50" />
+            </div>
+          </div>
+        </div>
+
+        <!-- UltraTex Pipeline Switches -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Двухпроходный 4K Hybrid &amp; Палитра</span>
+            <span class="badge badge-ok">IoU ≥ 0.97</span>
+          </div>
+          <label class="switch-label" title="После выгрузки DiT усиливает все сгенерированные ракурсы 2× AI Detail Boost (2048→4096px) перед финальным 8K UV-запеканием">
+            <input type="checkbox" id="ut_ultratex_upscale_2x" />
+            <span><b>2× AI Detail Boost ракурсов</b> <span class="hint">(для 8K атласа)</span></span>
+          </label>
+          <label class="switch-label" title="Поворачивает риг камер на +45° и поднимает на +15°, докрашивая бока и внутренние поверхности по маске Δcos «пурпур»">
+            <input type="checkbox" id="ut_second_pass_45" checked />
+            <span><b>2-й проход камер +45°/+15°</b> <span class="hint">(маска Δcos «пурпур»)</span></span>
+          </label>
+          <label class="switch-label" title="Двухполосное CUDA-запекание (facing^7 + first_wins=2.0) со снятием белой каймы 12px и проверкой силуэта IoU ≥ 0.97">
+            <input type="checkbox" id="ut_hybrid_4k" checked />
+            <span><b>CUDA GPU 4K Hybrid запекатель</b> <span class="hint">(резкие поры/ткань)</span></span>
+          </label>
+          <label class="switch-label" title="Сегментная коррекция CIE Lab выравнивает тёмный провал на подошвах и нижних срезах по боковым ракурсам">
+            <input type="checkbox" id="ut_bottom_cure" checked />
+            <span><b>«Сторож низа» (CIE Lab)</b> <span class="hint">(без чёрного низа)</span></span>
+          </label>
+          <label class="switch-label" title="Опционально: переносит пиксели 2D-арта через 3D-подбор камеры (az/el/fov) и строгий Lab-гейт совпадения. По умолчанию выкл., чтобы не двоить пропорции генеративной 3D-формы.">
+            <input type="checkbox" id="ut_source_color_match" />
+            <span><b>«Цвет с исходника»</b> <span class="hint">(опц., 3D-камера + Lab-гейт)</span></span>
+          </label>
+          <label class="switch-label" title="Генерирует физические карты Roughness и Metallic через отдельную MR LoRA">
+            <input type="checkbox" id="ut_pbr_mr" checked />
+            <span><b>PBR Roughness / Metallic LoRA</b> <span class="hint">(блеск металла/кожи)</span></span>
+          </label>
+        </div>
+
+        <!-- High-Poly Relief Recovery for UltraTex -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>Микрорельеф с High-Poly скульпта</span>
+            <span class="badge badge-info">1.5M → 4K</span>
+          </div>
+          <label class="switch-label">
+            <input type="checkbox" id="ut_bake_normal_from_highpoly" checked />
+            <span><b>★ Метод 1 · +4K Normal + 4K AO/Cavity</b> <span class="hint">(игры / WebGL)</span></span>
+          </label>
+          <label class="switch-label">
+            <input type="checkbox" id="ut_export_highpoly_pbr" />
+            <span><b>💎 Метод 2 · High-Poly 1.5M PBR</b> <span class="hint">(честные 1.5M △)</span></span>
+          </label>
+        </div>
+
+        <!-- PRO SETTINGS FOR ULTRATEX -->
+        <div class="pro-only pro-stack">
+          <details class="sec">
+            <summary><span>Тонкая настройка FLUX.2 &amp; 4K Hybrid</span><span class="badge badge-muted">PRO</span></summary>
+            <div class="sec-body">
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">Шаги MR</div><input type="number" id="ut_mr_inference_steps" value="16" min="6" max="40" /></div>
+                <div class="field"><div class="field-label">LoRA сила</div><input type="number" id="ut_lora_strength" value="1.0" step="0.05" min="0.2" max="1.5" /></div>
+                <div class="field"><div class="field-label">Image CFG</div><input type="number" id="ut_image_cfg" value="1.0" step="0.1" min="1.0" max="3.0" /></div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">Pass2 denoise</div><input type="number" id="ut_second_pass_denoise" value="0.60" step="0.05" min="0.2" max="1.0" /></div>
+                <div class="field"><div class="field-label">Pass2 угол °</div><input type="number" id="ut_second_pass_elevation" value="15.0" step="5" min="0" max="45" /></div>
+                <div class="field"><div class="field-label">Белая кайма</div><input type="number" id="ut_white_rim_px" value="12.0" step="1" min="0" max="32" /></div>
+              </div>
+              <div class="field-row-3">
+                <div class="field"><div class="field-label">first_wins</div><input type="number" id="ut_hybrid_first_wins" value="2.0" step="0.2" min="1.0" max="5.0" /></div>
+                <div class="field"><div class="field-label">sharpness</div><input type="number" id="ut_hybrid_group_sharpness" value="7.0" step="0.5" min="2.0" max="12.0" /></div>
+                <div class="field"><div class="field-label">front_own</div><input type="number" id="ut_ultratex_front_own" value="0.22" step="0.02" min="0.0" max="0.6" /></div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">Сила «Цвета исх.»</div><input type="number" id="ut_source_color_strength" value="0.90" step="0.05" min="0.0" max="1.0" /></div>
+                <div class="field">
+                  <div class="field-label">Метод UV</div>
+                  <select id="ut_uv_method">
+                    <option value="auto" selected>Авто (xatlas → Blender SmartUV)</option>
+                    <option value="xatlas">xatlas</option>
+                    <option value="blender_smart">Blender SmartUV</option>
+                  </select>
+                </div>
+              </div>
+              <div class="field-row">
+                <div class="field"><div class="field-label">Проект</div><input type="text" id="ut_project" value="default" list="projectDatalist" /></div>
+                <div class="field"><div class="field-label">Название</div><input type="text" id="ut_title" placeholder="Авто" /></div>
+              </div>
             </div>
           </details>
         </div>
@@ -730,6 +987,7 @@
         <button class="btn btn-cta btn-block" id="btnRunGeo">✦ Создать 3D-модель</button>
         <button class="btn btn-cta btn-block hidden" id="btnRunRefine">◇ Пересобрать сетку (~10с)</button>
         <button class="btn btn-cta btn-block hidden" id="btnRunTex">🎨 Запечь PBR-текстуру</button>
+        <button class="btn btn-cta btn-cta-ultratex btn-block hidden" id="btnRunUltraTex">⚡ Запечь UltraTex FLUX.2 4K</button>
         <button class="btn btn-cta btn-block hidden" id="btnRunBatch">⊞ Запустить тест-матрицу</button>
       </div>
     </aside>
@@ -753,6 +1011,7 @@
           <!-- Shader Modes Pill -->
           <div class="hud-pill">
             <button class="hud-btn active-pill" data-viewmode="pbr" title="Физический PBR + Тени + GTAO">PBR</button>
+            <button class="hud-btn" data-viewmode="flat" title="Чистый BaseColor (Albedo) без освещения, теней, GTAO и AgX">Flat Color</button>
             <button class="hud-btn" data-viewmode="clay" title="Скульптурная глина с мягкими тенями, GTAO и микро-рельефом">Clay</button>
             <button class="hud-btn" data-viewmode="matcap" title="Студийный MatCap 512px">MatCap</button>
             <select id="matcapVariant" class="hud-select hidden" title="Стиль MatCap">
@@ -1465,6 +1724,6 @@
 </div>
 
 <div class="toast-wrap" id="toastWrap"></div>
-<script type="module" src="/static/app.js?v=3.10"></script>
+<script type="module" src="/static/app.js?v=4.2"></script>
 </body>
 </html>

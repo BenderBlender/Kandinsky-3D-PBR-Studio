@@ -308,10 +308,11 @@ function createUVCheckerTexture() {
 }
 
 // ==================== SCREEN-SPACE MICRO-CAVITY & RIDGE SHADER HOOK ====================
-function attachMicroCavityShader(material, cavityUniform) {
+function attachMicroCavityShader(material, cavityUniform, maxPositiveBoost = 0.20) {
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uCavity = cavityUniform;
-    shader.fragmentShader = `uniform float uCavity;\n` + shader.fragmentShader;
+    shader.uniforms.uCavityMaxBoost = { value: maxPositiveBoost };
+    shader.fragmentShader = `uniform float uCavity;\nuniform float uCavityMaxBoost;\n` + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace(
       '#include <dithering_fragment>',
       `
@@ -323,14 +324,14 @@ function attachMicroCavityShader(material, cavityUniform) {
         float cx = dot( ndx, pdx ) / ( length( pdx ) + 1e-5 );
         float cy = dot( ndy, pdy ) / ( length( pdy ) + 1e-5 );
         float curv = cx + cy;
-        float ridgeBoost = clamp( curv * 0.20 * uCavity, -0.34, 0.20 );
+        float ridgeBoost = clamp( curv * 0.20 * uCavity, -0.34, uCavityMaxBoost );
         gl_FragColor.rgb *= ( 1.0 + ridgeBoost );
       }
       #include <dithering_fragment>
       `,
     );
   };
-  material.customProgramCacheKey = () => 'k3d_physical_micro_cavity_v1';
+  material.customProgramCacheKey = () => `k3d_physical_micro_cavity_v2_${maxPositiveBoost > 0.001 ? 'clay' : 'pbr'}`;
 }
 
 export const CLAY_PRESETS = {
@@ -696,9 +697,11 @@ function createScenePane(container) {
   composer.addPass(outputPass);
 
   const originalMats = new Map();
+  const flatMats = new Map();
   const originalSides = new Map();
   const wireOverlays = [];
   let currentMode = 'pbr';
+  let savedToneMapping = renderer.toneMapping;
   let currentEnvIntensity = 0.85;
   let currentDoubleSide = true;
   let currentMatcapVariant = 'studio_grey';
@@ -736,7 +739,12 @@ function createScenePane(container) {
     while (root.children.length) root.remove(root.children[0]);
     for (const g of geometries) g.dispose();
     for (const m of materials) disposeMaterial(m);
+    for (const fm of flatMats.values()) {
+      const fl = Array.isArray(fm) ? fm : [fm];
+      for (const f of fl) f?.dispose?.();
+    }
     originalMats.clear();
+    flatMats.clear();
     originalSides.clear();
     wireOverlays.length = 0;
     currentMeshStats = { vertices: 0, faces: 0, hasUV: true, uvMeshCount: 0, meshCount: 0 };
@@ -754,12 +762,36 @@ function createScenePane(container) {
     }
   }
 
+  function getOrCreateFlatMat(obj) {
+    if (flatMats.has(obj)) return flatMats.get(obj);
+    const orig = originalMats.get(obj) || obj.material;
+    const makeOne = (m) => {
+      if (!m) return new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false, side: currentDoubleSide ? THREE.DoubleSide : THREE.FrontSide });
+      const tex = m.map || null;
+      const baseColor = tex ? new THREE.Color(0xffffff) : (m.color ? m.color.clone() : new THREE.Color(0x9ca3af));
+      const baseSide = originalSides.get(m) ?? m.side ?? THREE.FrontSide;
+      return new THREE.MeshBasicMaterial({
+        map: tex,
+        color: baseColor,
+        vertexColors: Boolean(m.vertexColors),
+        transparent: Boolean(m.transparent),
+        opacity: typeof m.opacity === 'number' ? m.opacity : 1.0,
+        alphaTest: m.alphaTest || 0,
+        side: currentDoubleSide ? THREE.DoubleSide : baseSide,
+        toneMapped: false,
+      });
+    };
+    const fm = Array.isArray(orig) ? orig.map(makeOne) : makeOne(orig);
+    flatMats.set(obj, fm);
+    return fm;
+  }
+
   function syncGTAOState() {
     if (currentMode === 'ao') {
       gtaoPass.enabled = true;
       gtaoPass.output = GTAOPass.OUTPUT.Denoise;
       gtaoPass.blendIntensity = 1.0;
-    } else if (['normal', 'uv'].includes(currentMode)) {
+    } else if (['flat', 'normal', 'uv'].includes(currentMode)) {
       gtaoPass.enabled = false;
       gtaoPass.output = GTAOPass.OUTPUT.Default;
     } else {
@@ -770,7 +802,14 @@ function createScenePane(container) {
   }
 
   function applyMode(mode) {
+    const prevMode = currentMode;
     currentMode = mode;
+    if (mode === 'flat' && prevMode !== 'flat') {
+      savedToneMapping = renderer.toneMapping;
+      renderer.toneMapping = THREE.NoToneMapping;
+    } else if (mode !== 'flat' && prevMode === 'flat') {
+      renderer.toneMapping = savedToneMapping;
+    }
     for (const o of wireOverlays) o.visible = (mode === 'wire');
 
     clayMat.side = currentDoubleSide ? THREE.DoubleSide : THREE.FrontSide;
@@ -793,6 +832,17 @@ function createScenePane(container) {
           applySideAndEnvToOriginal(orig);
           obj.material = orig;
         }
+      } else if (mode === 'flat') {
+        const fm = getOrCreateFlatMat(obj);
+        const orig = originalMats.get(obj);
+        const origList = Array.isArray(orig) ? orig : [orig];
+        const fmList = Array.isArray(fm) ? fm : [fm];
+        fmList.forEach((f, idx) => {
+          const baseSide = originalSides.get(origList[idx]) ?? THREE.FrontSide;
+          f.side = currentDoubleSide ? THREE.DoubleSide : baseSide;
+          f.needsUpdate = true;
+        });
+        obj.material = fm;
       } else if (mode === 'clay' || mode === 'wire' || mode === 'ao') {
         // Wire mode is now "Wire-on-Studio-Clay" (with full shadows & GTAO!)
         clayMat.polygonOffset = (mode === 'wire');
@@ -838,8 +888,8 @@ function createScenePane(container) {
         m.normalMap.colorSpace = THREE.NoColorSpace;
         m.normalMap.needsUpdate = true;
       }
-      // Attach micro-cavity subtle relief to PBR materials too!
-      attachMicroCavityShader(m, cavityUniform);
+      // Attach cavity-only (no positive ridge brighten) shader on PBR materials to avoid double-boost
+      attachMicroCavityShader(m, cavityUniform, 0.0);
     }
   }
 
@@ -1001,9 +1051,11 @@ function createScenePane(container) {
   }
 
   function setToneMapping(mode) {
-    if (mode === 'aces') renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    else if (mode === 'neutral') renderer.toneMapping = THREE.NeutralToneMapping;
-    else renderer.toneMapping = THREE.AgXToneMapping;
+    let tm = THREE.AgXToneMapping;
+    if (mode === 'aces') tm = THREE.ACESFilmicToneMapping;
+    else if (mode === 'neutral') tm = THREE.NeutralToneMapping;
+    savedToneMapping = tm;
+    if (currentMode !== 'flat') renderer.toneMapping = tm;
   }
 
   function setExposure(val) {

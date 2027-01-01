@@ -515,6 +515,14 @@ def decorate_item(meta: dict[str, Any], job_dir: Path) -> dict[str, Any]:
         urls["highpoly_textured_glb"] = file_url(str(job_dir / "textures" / "highpoly_textured_4k.glb"))
     if "baked_normal" not in urls and (job_dir / "textures" / "baked_normal.png").is_file():
         urls["baked_normal"] = file_url(str(job_dir / "textures" / "baked_normal.png"))
+    if "baked_ao" not in urls and (job_dir / "textures" / "baked_ao.png").is_file():
+        urls["baked_ao"] = file_url(str(job_dir / "textures" / "baked_ao.png"))
+    if "baked_cavity" not in urls and (job_dir / "textures" / "baked_cavity.png").is_file():
+        urls["baked_cavity"] = file_url(str(job_dir / "textures" / "baked_cavity.png"))
+    if "baked_orm" not in urls and (job_dir / "textures" / "baked_orm.png").is_file():
+        urls["baked_orm"] = file_url(str(job_dir / "textures" / "baked_orm.png"))
+    if "albedo_sheet_supertex" not in urls and (job_dir / "textures" / "albedo_sheet_supertex.png").is_file():
+        urls["albedo_sheet_supertex"] = file_url(str(job_dir / "textures" / "albedo_sheet_supertex.png"))
 
     if out.get("image_path") and "input_image" not in urls:
         u = file_url(out["image_path"])
@@ -746,6 +754,18 @@ def _build_slot_payload(
         stats_block = ms.get("textured") or ms.get("detail") or {}
     else:
         stats_block = ms.get("detail") or ms.get("coarse") or {}
+    params_dict = job.get("params") or {}
+    tex_engine = str(params_dict.get("tex_engine") or "kandinsky").lower()
+    is_supertex = bool(
+        tex_engine == "kandinsky"
+        and (
+            params_dict.get("supertex_upscale_4x")
+            or params_dict.get("supertex_hybrid_bake")
+            or params_dict.get("bottom_cure")
+            or params_dict.get("source_color_match")
+            or float(params_dict.get("white_rim_px") or 0.0) > 0.0
+        )
+    )
     return {
         "job_id": job["job_id"],
         "url": mesh_url,
@@ -754,12 +774,14 @@ def _build_slot_payload(
         "preset": job.get("preset", ""),
         "mode": job.get("mode", ""),
         "stage_role": job.get("stage_role", ""),
+        "tex_engine": "ultratex" if tex_engine == "ultratex" else ("supertex" if is_supertex else "kandinsky"),
+        "has_ao": bool((job.get("urls") or {}).get("baked_ao")),
         "title": job.get("title", job["job_id"]),
         "thumb_url": (job.get("urls") or {}).get("thumb"),
         "thumb_source": job.get("thumb_source", ""),
         "created_at": job.get("created_at", ""),
         "timings": job.get("timings", {}),
-        "params": job.get("params", {}),
+        "params": params_dict,
         "mesh_stats": ms,
         "tex_stats": job.get("tex_stats", {}),
     }
@@ -852,33 +874,59 @@ def _build_unified_model(
                 slots["redecode"] = _build_slot_payload(v, slot_name="redecode", mesh_url=m_url)
                 break
 
-    # 4. slots.textured: newest done tex with textured_mesh.glb (+ optional pbr_variants: normal_4k & highpoly_4k)
+    # 4. slots.textured: newest done tex with textured_mesh.glb (+ optional pbr_variants & tex_engines)
     pbr_variants: dict[str, dict[str, Any]] = {}
+    tex_engines: dict[str, dict[str, Any]] = {}
     for v in done_versions:
         if v.get("kind") == "tex":
             m_url, _ = _resolve_slot_mesh(
                 v, "textured_glb", ("textures/textured_mesh.glb", "textured_mesh.glb"),
             )
-            if m_url:
-                base_slot = _build_slot_payload(v, slot_name="textured", mesh_url=m_url)
-                slots["textured"] = base_slot
-                pbr_variants["standard"] = base_slot
+            if not m_url:
+                continue
+            cand_slot = _build_slot_payload(v, slot_name="textured", mesh_url=m_url)
+            eng_key = str(cand_slot.get("tex_engine") or "kandinsky")
 
-                norm_url, norm_p = _resolve_slot_mesh(
-                    v, "textured_normal_glb", ("textures/textured_normal_4k.glb", "textured_normal_4k.glb"),
-                )
+            norm_url, norm_p = _resolve_slot_mesh(
+                v, "textured_normal_glb", ("textures/textured_normal_4k.glb", "textured_normal_4k.glb"),
+            )
+            hp_url, hp_p = _resolve_slot_mesh(
+                v, "highpoly_textured_glb", ("textures/highpoly_textured_4k.glb", "highpoly_textured_4k.glb"),
+            )
+            if eng_key not in tex_engines:
+                eng_variants: dict[str, dict[str, Any]] = {
+                    "standard": {**cand_slot, "variant": "standard"},
+                }
                 if norm_url:
-                    norm_slot = dict(base_slot)
+                    eng_variants["normal_4k"] = {
+                        **cand_slot,
+                        "url": norm_url,
+                        "variant": "normal_4k",
+                        "size_mb": round(norm_p.stat().st_size / (1024 * 1024), 2) if norm_p and norm_p.is_file() else 0,
+                    }
+                if hp_url:
+                    hp_fc = int((v.get("highpoly_pbr_stats") or {}).get("high_faces") or (slots.get("detail") or {}).get("faces") or 0)
+                    eng_variants["highpoly_4k"] = {
+                        **cand_slot,
+                        "url": hp_url,
+                        "variant": "highpoly_4k",
+                        "faces": hp_fc or cand_slot.get("faces", 0),
+                        "size_mb": round(hp_p.stat().st_size / (1024 * 1024), 2) if hp_p and hp_p.is_file() else 0,
+                    }
+                pref = eng_variants.get("normal_4k") or eng_variants["standard"]
+                tex_engines[eng_key] = {**pref, "variants": eng_variants}
+
+            if slots["textured"] is None:
+                slots["textured"] = cand_slot
+                pbr_variants["standard"] = cand_slot
+                if norm_url:
+                    norm_slot = dict(cand_slot)
                     norm_slot["url"] = norm_url
                     norm_slot["variant"] = "normal_4k"
                     norm_slot["size_mb"] = round(norm_p.stat().st_size / (1024 * 1024), 2) if norm_p and norm_p.is_file() else 0
                     pbr_variants["normal_4k"] = norm_slot
-
-                hp_url, hp_p = _resolve_slot_mesh(
-                    v, "highpoly_textured_glb", ("textures/highpoly_textured_4k.glb", "highpoly_textured_4k.glb"),
-                )
                 if hp_url:
-                    hp_slot = dict(base_slot)
+                    hp_slot = dict(cand_slot)
                     hp_slot["url"] = hp_url
                     hp_slot["variant"] = "highpoly_4k"
                     hp_faces = int((v.get("highpoly_pbr_stats") or {}).get("high_faces") or (slots.get("detail") or {}).get("faces") or 0)
@@ -886,7 +934,6 @@ def _build_unified_model(
                         hp_slot["faces"] = hp_faces
                     hp_slot["size_mb"] = round(hp_p.stat().st_size / (1024 * 1024), 2) if hp_p and hp_p.is_file() else 0
                     pbr_variants["highpoly_4k"] = hp_slot
-                break
 
     # Cover priority: textured > redecode > detail > coarse > newest version
     cover_job_id = versions[0]["job_id"]
@@ -932,6 +979,7 @@ def _build_unified_model(
         "updated_at": max(updated_vals) if updated_vals else "",
         "slots": slots,
         "pbr_variants": pbr_variants,
+        "tex_engines": tex_engines,
         "versions": versions,
     }
 

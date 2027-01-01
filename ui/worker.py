@@ -41,6 +41,28 @@ import torch
 import trimesh
 from PIL import Image
 
+# Hard per-process VRAM ceiling on Windows so cudaMallocAsync/PyTorch NEVER spills into WDDM Shared Sysmem
+# (which starves Windows DWM, browser, and Telegram on a single RTX 4090 driving the display).
+if torch.cuda.is_available():
+    try:
+        _vram_frac = float(os.environ.get("KANDINSKY3D_VRAM_FRACTION", "0.80"))
+    except ValueError:
+        _vram_frac = 0.80
+    if 0.30 <= _vram_frac < 0.99:
+        try:
+            torch.cuda.set_per_process_memory_fraction(_vram_frac, 0)
+        except Exception:
+            pass
+
+# Lower CPU priority on Windows so interactive desktop/UI threads always preempt the GPU worker.
+if os.name == "nt":
+    try:
+        import ctypes
+        _kernel32 = ctypes.windll.kernel32
+        _kernel32.SetPriorityClass(_kernel32.GetCurrentProcess(), 0x00004000)  # BELOW_NORMAL_PRIORITY_CLASS
+    except Exception:
+        pass
+
 from ui.preview_renderer import render_mesh_preview
 
 _STDOUT_LOCK = threading.Lock()
@@ -689,7 +711,10 @@ def _heal_occluded_components_3d(
     surface = diagnostics.get("surface") or {}
     valid = np.asarray(surface.get("valid"), dtype=bool)
     face_id = np.asarray(surface.get("face_id"), dtype=np.int32)
-    position = np.asarray(surface.get("position"), dtype=np.float32)
+    raw_pos = surface.get("position")
+    if raw_pos is None:
+        return baked, {"healed_components": 0, "healed_texels": 0}
+    position = np.asarray(raw_pos, dtype=np.float32)
     obs = np.asarray(observed, dtype=bool)
     if valid.ndim != 2 or not np.any(valid) or not np.any(obs):
         return baked, {"healed_components": 0, "healed_texels": 0}
@@ -773,6 +798,104 @@ def _heal_occluded_components_3d(
     out = baked.copy()
     out[target_tex_mask] = healed_vals
     return out, {"healed_components": int(len(target_comp_ids)), "healed_texels": n_target}
+
+
+def _iter_cache_candidate_dirs(source_dir: Path | None, out_dir: Path | None) -> list[Path]:
+    """Return `[source_dir]` followed by sibling `tex_*` directories in `out_dir.parent` (newest first)."""
+    dirs: list[Path] = []
+    seen: set[str] = set()
+    out_resolved = str(out_dir.resolve()) if out_dir is not None else ""
+    if source_dir is not None and source_dir.is_dir():
+        sr = str(source_dir.resolve())
+        if sr != out_resolved:
+            dirs.append(source_dir)
+            seen.add(sr)
+    if out_dir is not None and out_dir.parent.is_dir():
+        siblings = sorted(
+            (p for p in out_dir.parent.glob("tex_*") if p.is_dir()),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        for sib in siblings:
+            sr = str(sib.resolve())
+            if sr == out_resolved or sr in seen:
+                continue
+            dirs.append(sib)
+            seen.add(sr)
+    return dirs
+
+
+def _find_reusable_uv_prepared(
+    source_dir: Path | None,
+    out_dir: Path | None,
+    mesh_sha256: str,
+    uv_res: int,
+    uv_method: str,
+) -> tuple[trimesh.Trimesh, dict[str, Any], Path] | None:
+    """Find a validated cached `uv_prepared.glb` matching `mesh_sha256` & `uv_res` across source/sibling tex dirs."""
+    from kandinsky3d.uv_utils import validate_uv_atlas
+
+    for cand_dir in _iter_cache_candidate_dirs(source_dir, out_dir):
+        cand_uv = cand_dir / "textures" / "uv_prepared.glb"
+        if not cand_uv.is_file():
+            cand_uv = cand_dir / "uv_prepared.glb"
+        if not cand_uv.is_file():
+            continue
+        cand_json = cand_dir / "textures" / "uv_prepared.json"
+        cand_npz = cand_dir / "latents" / "rendered_passes.npz"
+        cache_hit_ok = False
+        if cand_json.is_file():
+            try:
+                jm = json.loads(cand_json.read_text(encoding="utf-8"))
+                cache_hit_ok = (
+                    str(jm.get("mesh_sha256")) == mesh_sha256
+                    and int(jm.get("uv_resolution") or 0) == int(uv_res)
+                    and (uv_method == "auto" or str(jm.get("uv_method") or "auto") == uv_method)
+                )
+            except Exception:
+                cache_hit_ok = False
+        if not cache_hit_ok and cand_npz.is_file():
+            try:
+                with np.load(cand_npz, allow_pickle=False) as npz:
+                    cache_hit_ok = (
+                        str(npz["mesh_sha256"].item()) == mesh_sha256
+                        and int(npz["uv_resolution"].item()) == int(uv_res)
+                    )
+            except Exception:
+                cache_hit_ok = False
+        if not cache_hit_ok:
+            continue
+        try:
+            ld_uv = trimesh.load(str(cand_uv), force="scene", process=False)
+            cand_m = ld_uv.to_geometry() if isinstance(ld_uv, trimesh.Scene) else ld_uv
+            if isinstance(cand_m, trimesh.Trimesh) and getattr(cand_m.visual, "uv", None) is not None:
+                v_res = validate_uv_atlas(cand_m, int(uv_res))
+                if v_res.valid:
+                    report = {
+                        "requested_method": "cached_uv",
+                        "selected_method": "cached_uv",
+                        "reused_from": cand_dir.name,
+                        "validation": v_res.metrics | {"valid": v_res.valid, "reason": v_res.reason},
+                    }
+                    return cand_m, report, cand_dir
+        except Exception:
+            continue
+    return None
+
+
+def _find_reusable_uv_render_cache(
+    source_dir: Path | None,
+    out_dir: Path | None,
+    mesh_sha256: str,
+    uv_res: int,
+    render_res: int,
+) -> tuple[trimesh.Trimesh, list[dict[str, Any]], list[np.ndarray], list[np.ndarray], dict[str, Any]] | None:
+    """Try loading `uv_prepared.glb + rendered_passes.npz` from `source_dir` or any sibling `tex_*` directory."""
+    for cand_dir in _iter_cache_candidate_dirs(source_dir, out_dir):
+        hit = _try_load_uv_render_cache(cand_dir, mesh_sha256, uv_res, render_res)
+        if hit is not None:
+            return hit
+    return None
 
 
 def _save_uv_render_cache(
@@ -960,9 +1083,21 @@ class WorkerState:
         self.tex_pipe = None
         self.tex_key = None
         self.tex_base_configs: dict[str, Any] = {}
+        self.ultratex_engine = None
 
     def unload_geo(self) -> None:
         if self.geo_pipe is not None:
+            try:
+                from accelerate.hooks import remove_hook_from_submodules
+                comps = getattr(self.geo_pipe, "components", {}) or {}
+                for comp in comps.values():
+                    if hasattr(comp, "named_modules"):
+                        try:
+                            remove_hook_from_submodules(comp)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
             del self.geo_pipe
             self.geo_pipe = None
             self.geo_key = None
@@ -974,6 +1109,17 @@ class WorkerState:
 
     def unload_tex(self) -> None:
         if self.tex_pipe is not None:
+            try:
+                from accelerate.hooks import remove_hook_from_submodules
+                comps = getattr(self.tex_pipe, "components", {}) or {}
+                for comp in comps.values():
+                    if hasattr(comp, "named_modules"):
+                        try:
+                            remove_hook_from_submodules(comp)
+                        except Exception:
+                            pass
+            except Exception:
+                pass
             del self.tex_pipe
             self.tex_pipe = None
             self.tex_key = None
@@ -983,6 +1129,40 @@ class WorkerState:
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 
+    def unload_ultratex(self) -> None:
+        if self.ultratex_engine is not None:
+            try:
+                self.ultratex_engine.unload()
+            except Exception as exc:
+                emit({"type": "log", "stream": "stderr", "text": f"Ошибка выгрузки UltraTex: {exc}"})
+            self.ultratex_engine = None
+            import gc
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+    def unload_all_except(self, keep: str) -> None:
+        if keep != "geo":
+            self.unload_geo()
+        if keep != "tex":
+            self.unload_tex()
+        if keep != "ultratex":
+            self.unload_ultratex()
+
+    def ensure_ultratex(self, settings: dict[str, Any]) -> Any:
+        self.unload_all_except("ultratex")
+        from ui.ultratex_standalone.pipeline import UltraTexStandaloneEngine
+
+        if self.ultratex_engine is None:
+            self.ultratex_engine = UltraTexStandaloneEngine()
+        models_dir = settings.get("models_dir")
+        custom_ut = (Path(str(models_dir)) / "UltraTex-FLUX2") if models_dir else None
+        self.ultratex_engine.ensure_loaded(
+            weights_dir=custom_ut if (custom_ut and custom_ut.is_dir()) else None,
+            on_stage=lambda msg: emit({"type": "stage", "stage": "load_ultratex", "message": msg}),
+        )
+        return self.ultratex_engine
+
     def ensure_geo(self, settings: dict[str, Any]) -> Any:
         model_id = settings["geo_model"]
         dino_id = settings.get("dino_model") or None
@@ -991,10 +1171,10 @@ class WorkerState:
         dtype_name = settings.get("geo_dtype", "float16")
         local_only = bool(settings.get("local_files_only", False))
         key = (model_id, dino_id, dino_rev, offload, dtype_name, local_only)
+        self.unload_all_except("geo")
         if self.geo_pipe is not None and self.geo_key == key:
             return self.geo_pipe
 
-        self.unload_tex()
         self.unload_geo()
         emit({"type": "stage", "stage": "load_geo", "message": f"Загрузка Kandinsky3D-geo ({model_id})..."})
         from kandinsky3d import Kandinsky3DGeometryPipeline
@@ -1482,10 +1662,19 @@ class WorkerState:
             raise ValueError("Kandinsky3D-tex поддерживает только bfloat16 или float32 (float16 не поддерживается).")
         local_only = bool(settings.get("local_files_only", False))
         key = (model_id, offload, dtype_name, local_only)
+        self.unload_all_except("tex")
         if self.tex_pipe is not None and self.tex_key == key:
+            try:
+                if bool(params.get("vae_tiling", True)):
+                    self.tex_pipe.vae.enable_tiling()
+                    self.tex_pipe.vae.enable_slicing()
+                else:
+                    self.tex_pipe.vae.disable_tiling()
+                    self.tex_pipe.vae.disable_slicing()
+            except Exception:
+                pass
             return self.tex_pipe
 
-        self.unload_geo()
         self.unload_tex()
         emit({"type": "stage", "stage": "load_tex", "message": f"Загрузка Kandinsky3D-tex ({model_id})..."})
         from kandinsky3d.pipelines.kandinsky3d_texture import Kandinsky3DTexturePipeline
@@ -1496,6 +1685,15 @@ class WorkerState:
             local_files_only=local_only,
         )
         pipe.set_progress_bar_config(disable=True)
+        try:
+            if bool(params.get("vae_tiling", True)):
+                pipe.vae.enable_tiling()
+                pipe.vae.enable_slicing()
+            else:
+                pipe.vae.disable_tiling()
+                pipe.vae.disable_slicing()
+        except Exception:
+            pass
         if offload == "model":
             pipe.enable_model_cpu_offload()
         elif offload == "sequential":
@@ -1575,16 +1773,143 @@ class WorkerState:
         if not isinstance(mesh, trimesh.Trimesh) or not len(mesh.faces):
             raise ValueError("Не удалось загрузить треугольный меш.")
 
-        import kandinsky3d.texture_projection as tp
-        from kandinsky3d.rendering.blender import render_six_view, resolve_blender
-
         uv_res = int(params["uv_resolution"])
         render_res = int(params["render_resolution"])
         uv_method = str(params.get("uv_method") or "auto")
         blender_cfg = settings.get("blender_path") or None
         save_sheets = bool(params.get("save_sheets", True))
         save_tex_latents = bool(params.get("save_tex_latents", True))
+        tex_engine = str(params.get("tex_engine") or "kandinsky").lower()
         cache_reused = False
+
+        # ==================== STANDALONE ULTRATEX FLUX.2 + GPU 4K HYBRID BRANCH ====================
+        if tex_engine == "ultratex":
+            if mode != "full":
+                raise ValueError(f"Движок UltraTex FLUX.2 поддерживает только режим 'full' (запрошен '{mode}').")
+            from ui.ultratex_standalone.pipeline import run_ultratex_job
+
+            self.unload_all_except("ultratex")
+            if torch.cuda.is_available() and self.ultratex_engine is None:
+                free_b, total_b = torch.cuda.mem_get_info()
+                free_gb = free_b / 1024**3
+                need_gb = float(params.get("ultratex_min_free_vram_gb") or 13.0)
+                emit({"type": "log", "stream": "stdout",
+                      "text": f"[UltraTex] Свободно VRAM перед загрузкой FLUX.2: {free_gb:.1f} / {total_b / 1024**3:.1f} GB"})
+                if free_gb < need_gb:
+                    raise RuntimeError(
+                        f"Недостаточно свободной VRAM для UltraTex FLUX.2: {free_gb:.1f} GB < {need_gb:.0f} GB. "
+                        "Закройте другие GPU-приложения или перезапустите воркер (иначе драйвер уйдёт в "
+                        "shared-память и система зависнет)."
+                    )
+            try:
+                raw_sides = [str(p).strip() for p in (payload.get("side_image_paths") or params.get("side_image_paths") or []) if str(p).strip()]
+                if len(raw_sides) not in (0, 3):
+                    raise ValueError(f"В режиме Turnaround нужно указать ровно 3 дополнительных ракурса (Right, Back, Left), получено: {len(raw_sides)}.")
+                all_img_paths = [image_path] + raw_sides if len(raw_sides) == 3 else [image_path]
+                ref_rgba_list = [
+                    _prepare_tex_source_image(p, params, settings, unload_geo_cb=None)
+                    for p in all_img_paths
+                ]
+
+                t0 = time.perf_counter()
+                prepared_mesh = None
+                uv_report: dict[str, Any] = {}
+                reused_uv = _find_reusable_uv_prepared(source_dir, out_dir, mesh_sha256, uv_res, uv_method)
+                if reused_uv is not None:
+                    prepared_mesh, uv_report, src_uv_dir = reused_uv
+                    cache_reused = True
+                    emit({"type": "log", "stream": "stdout",
+                          "text": f"[UltraTex] Переиспользована UV-развёртка {uv_res}×{uv_res} из {src_uv_dir.name}."})
+
+                if prepared_mesh is None:
+                    emit({"type": "stage", "stage": "uv_unwrap", "message": f"UV-развёртка меша ({len(mesh.faces):,} △ → {uv_res}×{uv_res})..."})
+                    with tempfile.TemporaryDirectory(prefix="k3d-ut-uv-", dir=str(TMP_DIR)) as tmp:
+                        prepared_mesh, uv_report = _prepare_mesh_uv_smart(
+                            mesh,
+                            uv_res,
+                            tmp,
+                            xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                            uv_method=uv_method,
+                            blender_path=blender_cfg,
+                        )
+                timings["uv_prepare"] = round(time.perf_counter() - t0, 2)
+
+                if save_tex_latents:
+                    uv_cache_path = d_tex / "uv_prepared.glb"
+                    trimesh.Trimesh(
+                        np.asarray(prepared_mesh.vertices),
+                        np.asarray(prepared_mesh.faces),
+                        visual=trimesh.visual.texture.TextureVisuals(uv=np.asarray(prepared_mesh.visual.uv)),
+                        process=False,
+                        validate=False,
+                    ).export(str(uv_cache_path), file_type="glb")
+                    (d_tex / "uv_prepared.json").write_text(
+                        json.dumps({"schema": 1, "mesh_sha256": mesh_sha256, "uv_resolution": uv_res, "uv_method": uv_method}),
+                        encoding="utf-8",
+                    )
+                    artifacts["uv_prepared_glb"] = str(uv_cache_path)
+
+                ut_engine = self.ensure_ultratex(settings)
+                ut_out = run_ultratex_job(
+                    engine=ut_engine,
+                    uv_mesh=prepared_mesh,
+                    uv_report=uv_report,
+                    reference_rgba_list=ref_rgba_list,
+                    params=params,
+                    d_input=d_input,
+                    d_tex=d_tex,
+                    emit_cb=emit,
+                )
+                timings.update(ut_out["timings"])
+                artifacts.update(ut_out["artifacts"])
+                tex_stats = dict(ut_out["tex_stats"])
+                tex_stats["cache_reused"] = cache_reused
+                out_glb = Path(artifacts["textured_glb"])
+
+                thumb_source = None
+                emit({"type": "stage", "stage": "preview_render", "message": "Рендер 3D PBR-превью (Blender CPU)..."})
+                prev_res = render_mesh_preview(
+                    out_glb,
+                    sheet_path=d_prev / "pbr_sheet.png",
+                    thumb_path=d_prev / "thumb.png",
+                    mode="pbr",
+                    blender_path=settings.get("blender_path") or None,
+                )
+                if prev_res.get("ok"):
+                    artifacts["pbr_sheet"] = str(d_prev / "pbr_sheet.png")
+                    artifacts["thumb"] = str(d_prev / "thumb.png")
+                    thumb_source = str(prev_res.get("thumb_source") or "blender_render")
+                    artifacts["thumb_source"] = thumb_source
+                    timings["preview_render"] = float(prev_res.get("elapsed_s") or 0.0)
+                else:
+                    emit({"type": "log", "stream": "stderr", "text": f"3D PBR-превью не сгенерировано: {prev_res.get('error')}"})
+
+                timings["total"] = round(time.perf_counter() - t_total, 2)
+                repro_ut = (
+                    f"# Kandinsky3D Studio — Standalone UltraTex FLUX.2 ({params.get('ultratex_resolution', 1536)}px -> {uv_res} UV)\n"
+                    f"# POST http://127.0.0.1:7868/api/ultratex/run  preset='{payload.get('preset', 'ultratex_hero_4k')}'  seed={params.get('seed', 42)}"
+                )
+                res_ut: dict[str, Any] = {
+                    "mode": mode,
+                    "tex_engine": "ultratex",
+                    "timings": timings,
+                    "artifacts": artifacts,
+                    "has_sheets": bool(artifacts.get("has_sheets", True)),
+                    "mesh_stats": {"textured": _mesh_stats(prepared_mesh)},
+                    "tex_stats": tex_stats,
+                    "gpu": _gpu_stats(),
+                    "repro": repro_ut,
+                }
+                if thumb_source:
+                    res_ut["thumb_source"] = thumb_source
+                return res_ut
+            finally:
+                if not settings.get("keep_model_warm", True):
+                    self.unload_ultratex()
+
+        # ==================== NATIVE KANDINSKY3D-TEX (+ SUPERTEX 4K) BRANCH ====================
+        import kandinsky3d.texture_projection as tp
+        from kandinsky3d.rendering.blender import render_six_view, resolve_blender
 
         if len(mesh.faces) > 150_000 and uv_method == "xatlas":
             emit({"type": "log", "stream": "stderr", "text": f"Предупреждение: в меше {len(mesh.faces):,} треугольников (>150k), xatlas UV может быть медленным!"})
@@ -1594,13 +1919,15 @@ class WorkerState:
         pipe = None
         try:
             if mode == "rebake_def":
+                # Free any resident Geo/UltraTex/Tex DiT before CUDA 4K Hybrid / DEF rebake!
+                self.unload_all_except("")
                 alb_src = _src_tex_file("albedo_sheet.png")
                 mat_src = _src_tex_file("material_sheet.png")
                 if not alb_src or not mat_src:
                     raise FileNotFoundError("Для Re-bake нужны сохраненные albedo_sheet.png и material_sheet.png!")
 
                 t0 = time.perf_counter()
-                cached = _try_load_uv_render_cache(source_dir, mesh_sha256, uv_res, render_res)
+                cached = _find_reusable_uv_render_cache(source_dir, out_dir, mesh_sha256, uv_res, render_res)
                 if cached is not None:
                     prepared_mesh, rendered, normal_maps, position_maps, uv_report = cached
                     cache_reused = True
@@ -1608,15 +1935,22 @@ class WorkerState:
                 else:
                     emit({"type": "stage", "stage": "rebake_def", "message": "Пересчет UV/Blender и повторная DEF-проекция..."})
                     blender = _resolve_worker_blender(blender_cfg)
+                    reused_uv_rb = _find_reusable_uv_prepared(source_dir, out_dir, mesh_sha256, uv_res, uv_method)
                     with tempfile.TemporaryDirectory(prefix="k3d-rebake-", dir=str(TMP_DIR)) as tmp:
-                        prepared_mesh, uv_report = _prepare_mesh_uv_smart(
-                            mesh,
-                            uv_res,
-                            tmp,
-                            xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
-                            uv_method=uv_method,
-                            blender_path=blender_cfg,
-                        )
+                        if reused_uv_rb is not None:
+                            prepared_mesh, uv_report, src_uv_dir = reused_uv_rb
+                            cache_reused = True
+                            emit({"type": "log", "stream": "stdout",
+                                  "text": f"[Re-bake] Переиспользована UV-развёртка {uv_res}×{uv_res} из {src_uv_dir.name}."})
+                        else:
+                            prepared_mesh, uv_report = _prepare_mesh_uv_smart(
+                                mesh,
+                                uv_res,
+                                tmp,
+                                xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                                uv_method=uv_method,
+                                blender_path=blender_cfg,
+                            )
                         rendered, normal_maps, position_maps = render_six_view(
                             prepared_mesh, tmp, blender_path=blender,
                             resolution=render_res, timeout_seconds=float(params["render_timeout_seconds"]),
@@ -1650,18 +1984,59 @@ class WorkerState:
                     arr = img_t.permute(1, 2, 0).numpy()
                     return [arr[r * h:(r + 1) * h, c * w:(c + 1) * w] for r in range(3) for c in range(2)]
 
-                views = [np.concatenate((a, m[..., 1:2], m[..., :1]), axis=-1) for a, m in zip(_split(albedo_sheet), _split(mat_sheet))]
+                alb_split = _split(albedo_sheet)
+                mat_split = _split(mat_sheet)
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                baked, observed, diagnostics = tp.run_def(
-                    prepared_mesh, views, rendered, uv_res, device,
-                    [float(x) for x in params["view_weights"]],
-                    conflict_threshold=float(params["conflict_threshold"]),
-                    owner_factors=tuple(float(x) for x in params["owner_factors"]),
+                any_supertex = bool(
+                    params.get("supertex_upscale_4x")
+                    or params.get("supertex_hybrid_bake")
+                    or params.get("bottom_cure")
+                    or params.get("photometric_calibration", False)
+                    or params.get("material_regularization", False)
+                    or params.get("source_color_match")
+                    or float(params.get("white_rim_px") or 0.0) > 0.0
                 )
+                if any_supertex:
+                    from ui.supertex_enhancer import run_kandinsky_supertex_post_and_bake
+
+                    rebake_src_pil = None
+                    if (bool(params.get("source_color_match")) or bool(params.get("photometric_calibration", False))) and image_path and Path(image_path).is_file():
+                        rebake_src_pil = _prepare_tex_source_image(
+                            image_path, params, settings, unload_geo_cb=None
+                        )
+                    # Guard against double-4x-upscaling if cached albedo_sheet was already >=1536px per tile
+                    eff_params = dict(params)
+                    if int(alb_split[0].shape[0]) >= 1536:
+                        eff_params["supertex_upscale_4x"] = False
+                    baked, observed, diagnostics, st_extra, alb_up, _ = run_kandinsky_supertex_post_and_bake(
+                        prepared_mesh=prepared_mesh,
+                        albedo_views=alb_split,
+                        material_views=mat_split,
+                        rendered=rendered,
+                        normal_maps=normal_maps,
+                        uv_res=uv_res,
+                        params=eff_params,
+                        source_rgba_pil=rebake_src_pil,
+                        device=device,
+                        emit_cb=emit,
+                    )
+                    if save_sheets and (st_extra.get("upscaled_4x") or (st_extra.get("photometric_calibration") or {}).get("applied")):
+                        _save_six_view_sheet(alb_up, d_tex / "albedo_sheet_supertex.png")
+                        artifacts["albedo_sheet_supertex"] = str(d_tex / "albedo_sheet_supertex.png")
+                else:
+                    views = [np.concatenate((a, m[..., 1:2], m[..., :1]), axis=-1) for a, m in zip(alb_split, mat_split)]
+                    baked, observed, diagnostics = tp.run_def(
+                        prepared_mesh, views, rendered, uv_res, device,
+                        [float(x) for x in params["view_weights"]],
+                        conflict_threshold=float(params["conflict_threshold"]),
+                        owner_factors=tuple(float(x) for x in params["owner_factors"]),
+                    )
+                    st_extra = {}
                 baked, heal_stats = _heal_occluded_components_3d(prepared_mesh, baked, observed, diagnostics)
                 timings["rebake_def"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
                 tex_stats.update(heal_stats)
+                tex_stats.update(st_extra)
             else:
                 # 1. Prepare & validate RGBA conditioning image BEFORE loading the 25.24 GiB texture DiT
                 source_img = _prepare_tex_source_image(
@@ -1670,9 +2045,7 @@ class WorkerState:
 
                 # 2. Fail-fast UV unwrap + Blender 6-view conditioning (or cache hit) BEFORE loading 25.24 GiB model
                 t0 = time.perf_counter()
-                cached = None
-                if mode == "rediffuse_tex":
-                    cached = _try_load_uv_render_cache(source_dir, mesh_sha256, uv_res, render_res)
+                cached = _find_reusable_uv_render_cache(source_dir, out_dir, mesh_sha256, uv_res, render_res)
 
                 if cached is not None:
                     prepared_mesh, rendered, normal_maps, position_maps, uv_report = cached
@@ -1681,16 +2054,23 @@ class WorkerState:
                     timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
                 else:
                     blender = _resolve_worker_blender(blender_cfg)
+                    reused_uv_k = _find_reusable_uv_prepared(source_dir, out_dir, mesh_sha256, uv_res, uv_method)
                     emit({"type": "stage", "stage": "uv_blender", "message": "UV-развертка и рендер 6 ракурсов в Blender..."})
                     with tempfile.TemporaryDirectory(prefix="k3d-tex-", dir=str(TMP_DIR)) as tmp:
-                        prepared_mesh, uv_report = _prepare_mesh_uv_smart(
-                            mesh,
-                            uv_res,
-                            tmp,
-                            xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
-                            uv_method=uv_method,
-                            blender_path=blender_cfg,
-                        )
+                        if reused_uv_k is not None:
+                            prepared_mesh, uv_report, src_uv_dir = reused_uv_k
+                            cache_reused = True
+                            emit({"type": "log", "stream": "stdout",
+                                  "text": f"[UV Cache] Переиспользована UV-развёртка {uv_res}×{uv_res} из {src_uv_dir.name} (экономия SmartUV/xatlas)."})
+                        else:
+                            prepared_mesh, uv_report = _prepare_mesh_uv_smart(
+                                mesh,
+                                uv_res,
+                                tmp,
+                                xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                                uv_method=uv_method,
+                                blender_path=blender_cfg,
+                            )
                         rendered, normal_maps, position_maps = render_six_view(
                             prepared_mesh, tmp, blender_path=blender,
                             resolution=render_res, timeout_seconds=float(params["render_timeout_seconds"]),
@@ -1705,11 +2085,23 @@ class WorkerState:
                 artifacts["rendered_passes"] = str(d_lat / "rendered_passes.npz")
 
                 # 3. Now load Kandinsky3D-tex and configure pipeline overrides
+                ch_req, cw_req = int(params["canvas_height"]), int(params["canvas_width"])
+                if ch_req != 1536 or cw_req != 1024:
+                    emit({
+                        "type": "log",
+                        "stream": "stderr",
+                        "text": (
+                            f"[Kandinsky3D-tex] Предупреждение: запрошен холст {ch_req}×{cw_req}, "
+                            "однако CogView4 обучен строго на 1536×1024 (RoPE-сетка). "
+                            "Повышенные нативные холсты могут давать деградацию/чёрный шум; "
+                            "для 2048px/вид используйте пресет SuperTex 4K (4×-UltraSharp)."
+                        ),
+                    })
                 pipe = self.ensure_tex(settings, params)
                 self._restore_tex_base_configs(pipe)
                 pipe.register_to_config(
-                    canvas_height=int(params["canvas_height"]),
-                    canvas_width=int(params["canvas_width"]),
+                    canvas_height=ch_req,
+                    canvas_width=cw_req,
                     num_inference_steps=int(params["num_inference_steps"]),
                     guidance_scale=float(params["guidance_scale"]),
                     material_guidance_scale=float(params["material_guidance_scale"]),
@@ -1723,19 +2115,64 @@ class WorkerState:
                 time_shift_type = str(params.get("tex_time_shift_type") or "linear")
                 if time_shift_type not in ("linear", "exponential"):
                     time_shift_type = "linear"
+                base_sh = float(params["base_shift"])
+                max_sh = float(params["max_shift"])
+                if bool(params.get("clamp_dynamic_shift", True)) and bool(params["use_dynamic_shifting"]):
+                    # Upstream calculate_shift linearly extrapolates past max_image_seq_len=4096 when canvas > 1536x1024.
+                    # Clamp effective mu at high canvas resolutions to the 1536x1024 mu (~1.019) so CogView4 doesn't over-blur!
+                    ch_i, cw_i = int(params["canvas_height"]), int(params["canvas_width"])
+                    if ch_i * cw_i > 1536 * 1024:
+                        lat_h, lat_w = ch_i // 8, cw_i // 8
+                        p_sz = int(getattr(pipe.transformer.config, "patch_size", 2) or 2)
+                        seq_len = (lat_h * lat_w) // (p_sz * p_sz)
+                        ref_seq = ((1536 // 8) * (1024 // 8)) // (p_sz * p_sz)  # 6144
+                        b_seq = float(getattr(pipe.scheduler.config, "base_image_seq_len", 256) or 256)
+                        m_seq = float(getattr(pipe.scheduler.config, "max_image_seq_len", 4096) or 4096)
+                        target_mu = base_sh + (max_sh - base_sh) * (float(ref_seq) - b_seq) / max(m_seq - b_seq, 1.0)
+                        if seq_len > b_seq:
+                            max_sh = base_sh + (target_mu - base_sh) * (m_seq - b_seq) / float(seq_len - b_seq)
                 pipe.scheduler.register_to_config(
                     use_dynamic_shifting=bool(params["use_dynamic_shifting"]),
-                    base_shift=float(params["base_shift"]),
-                    max_shift=float(params["max_shift"]),
+                    base_shift=base_sh,
+                    max_shift=max_sh,
                     shift_terminal=shift_terminal,
                     time_shift_type=time_shift_type,
                     stochastic_sampling=bool(params["stochastic_sampling"]),
                 )
 
+                raw_source_rgba = source_img.copy()
                 source_img = pipe._prepare_source_image(source_img, remove_background=False)
 
                 if bool(params["align_image_to_mesh"]):
-                    source_img = pipe._align_image_to_depth(source_img, [item["depth"] for item in rendered], size=int(params["canvas_height"]) // 3)
+                    align_sz = int(params["canvas_height"]) // 3
+                    source_img = pipe._align_image_to_depth(source_img, [item["depth"] for item in rendered], size=align_sz)
+                    # U2: Upgrade bbox alignment with 2D FFT silhouette IoU fit when significantly sharper
+                    try:
+                        from ui.supertex_enhancer import _fft_fit_rgba_to_silhouette
+                        front_sil = np.asarray(rendered[3]["depth"], dtype=np.float32) > 0.0
+                        if bool(front_sil.any()):
+                            ref_rgba_arr = np.asarray(raw_source_rgba.convert("RGBA"), dtype=np.uint8)
+                            fft_rgba, fft_stats = _fft_fit_rgba_to_silhouette(ref_rgba_arr, front_sil, align_sz)
+                            iou_fft = float(fft_stats.get("iou", 0.0))
+                            sil_sz = np.asarray(
+                                Image.fromarray(front_sil.astype(np.uint8) * 255).resize((align_sz, align_sz), Image.Resampling.NEAREST)
+                            ) > 0
+                            src_alpha_al = np.asarray(source_img.convert("RGBA").getchannel("A")) > 16
+                            inter = float(np.logical_and(src_alpha_al, sil_sz).sum())
+                            union = float(np.logical_or(src_alpha_al, sil_sz).sum())
+                            iou_bbox = inter / max(union, 1.0)
+                            if iou_fft >= iou_bbox + 0.015 and iou_fft >= 0.70:
+                                fft_pil = Image.fromarray(fft_rgba, mode="RGBA")
+                                if source_img.mode == "RGBA":
+                                    source_img = fft_pil
+                                else:
+                                    bg_w = Image.new("RGBA", fft_pil.size, (255, 255, 255, 255))
+                                    source_img = Image.alpha_composite(bg_w, fft_pil).convert("RGB")
+                                emit({"type": "log", "stream": "stdout",
+                                      "text": f"[U2 FFT Align] Принято 2D FFT выравнивание: IoU {iou_bbox:.3f} -> {iou_fft:.3f}"})
+                    except Exception as fft_exc:
+                        emit({"type": "log", "stream": "stderr",
+                              "text": f"[U2 FFT Align] Пропущено (оставлено bbox-выравнивание): {fft_exc}"})
                 source_img.save(d_input / "aligned_input.png")
                 artifacts["aligned_input"] = str(d_input / "aligned_input.png")
 
@@ -1809,18 +2246,48 @@ class WorkerState:
                 t0 = time.perf_counter()
                 albedo_views = pipe._split_contact_sheet(diffusion.albedo[0])
                 material_views = pipe._split_contact_sheet(diffusion.material[0])
-                views = [np.concatenate((a, m[..., 1:2], m[..., :1]), axis=-1) for a, m in zip(albedo_views, material_views)]
-                baked, observed, diagnostics = tp.run_def(
-                    prepared_mesh, views, rendered, uv_res,
-                    pipe._execution_device,
-                    [float(x) for x in params["view_weights"]],
-                    conflict_threshold=float(params["conflict_threshold"]),
-                    owner_factors=tuple(float(x) for x in params["owner_factors"]),
+                any_supertex = bool(
+                    params.get("supertex_upscale_4x")
+                    or params.get("supertex_hybrid_bake")
+                    or params.get("bottom_cure")
+                    or params.get("photometric_calibration", False)
+                    or params.get("material_regularization", False)
+                    or params.get("source_color_match")
+                    or float(params.get("white_rim_px") or 0.0) > 0.0
                 )
+                if any_supertex:
+                    from ui.supertex_enhancer import run_kandinsky_supertex_post_and_bake
+
+                    baked, observed, diagnostics, st_extra, alb_up, _ = run_kandinsky_supertex_post_and_bake(
+                        prepared_mesh=prepared_mesh,
+                        albedo_views=albedo_views,
+                        material_views=material_views,
+                        rendered=rendered,
+                        normal_maps=normal_maps,
+                        uv_res=uv_res,
+                        params=params,
+                        source_rgba_pil=raw_source_rgba,
+                        device=pipe._execution_device,
+                        emit_cb=emit,
+                    )
+                    if save_sheets and (st_extra.get("upscaled_4x") or (st_extra.get("photometric_calibration") or {}).get("applied")):
+                        _save_six_view_sheet(alb_up, d_tex / "albedo_sheet_supertex.png")
+                        artifacts["albedo_sheet_supertex"] = str(d_tex / "albedo_sheet_supertex.png")
+                else:
+                    views = [np.concatenate((a, m[..., 1:2], m[..., :1]), axis=-1) for a, m in zip(albedo_views, material_views)]
+                    baked, observed, diagnostics = tp.run_def(
+                        prepared_mesh, views, rendered, uv_res,
+                        pipe._execution_device,
+                        [float(x) for x in params["view_weights"]],
+                        conflict_threshold=float(params["conflict_threshold"]),
+                        owner_factors=tuple(float(x) for x in params["owner_factors"]),
+                    )
+                    st_extra = {}
                 baked, heal_stats = _heal_occluded_components_3d(prepared_mesh, baked, observed, diagnostics)
                 timings["def_bake"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
                 tex_stats.update(heal_stats)
+                tex_stats.update(st_extra)
 
             from ui.highpoly_pbr import (
                 compute_position_welded_normals,
@@ -1936,10 +2403,21 @@ def main() -> None:
         req_id = req.get("id")
         try:
             if cmd == "ping":
-                emit({"type": "result", "id": req_id, "ok": True, "data": {"gpu": _gpu_stats(), "geo_loaded": state.geo_pipe is not None, "tex_loaded": state.tex_pipe is not None}})
+                emit({
+                    "type": "result",
+                    "id": req_id,
+                    "ok": True,
+                    "data": {
+                        "gpu": _gpu_stats(),
+                        "geo_loaded": state.geo_pipe is not None,
+                        "tex_loaded": state.tex_pipe is not None,
+                        "ultratex_loaded": bool(state.ultratex_engine is not None and state.ultratex_engine.is_loaded()),
+                    },
+                })
             elif cmd == "unload":
                 state.unload_geo()
                 state.unload_tex()
+                state.unload_ultratex()
                 emit({"type": "result", "id": req_id, "ok": True, "data": {"gpu": _gpu_stats()}})
             elif cmd == "run_geo":
                 data = state.run_geo(req["payload"])
@@ -1950,6 +2428,7 @@ def main() -> None:
             elif cmd == "shutdown":
                 state.unload_geo()
                 state.unload_tex()
+                state.unload_ultratex()
                 emit({"type": "result", "id": req_id, "ok": True, "data": {}})
                 return
             else:

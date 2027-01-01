@@ -1,4 +1,4 @@
-import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.8';
+import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=4.2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -12,18 +12,26 @@ const GEO_QUICK_TILES = [
 ];
 
 const TEX_QUICK_TILES = [
-  { key: 'tex_draft_1k', name: '⚡ Быстрый 1K', tag: '1K', sub: '~45с · тест цветов' },
-  { key: 'tex_balanced_2k', name: '✦ Стандарт 2K', tag: '2K ★', sub: '~90с · баланс качества' },
-  { key: 'tex_hero_2k', name: '👑 Hero 2K', tag: '35 ш.', sub: '~125с · чистые стыки' },
-  { key: 'tex_ultra_4k', name: '💎 Ультра 4K', tag: '4K', sub: '~200с · максимальная чёткость' },
+  { key: 'tex_supertex_4k', name: '👑 SuperTex 4K', tag: '4× AI ★', sub: '~210с · 4× AI + 4K Hybrid' },
+  { key: 'tex_ultra_4k', name: '💎 Ультра 4K', tag: '4K', sub: '~200с · базовый 4096 UV' },
+  { key: 'tex_hero_2k', name: '✦ Hero 2K', tag: '35 ш.', sub: '~125с · чистые стыки' },
+  { key: 'tex_balanced_2k', name: '⚖ Стандарт 2K', tag: '2K', sub: '~90с · баланс качества' },
   { key: 'tex_metal_armor', name: '⚙ Металл', tag: 'Armor', sub: '~110с · броня и оружие' },
   { key: 'tex_organic_face', name: '🧬 Органика', tag: 'Skin', sub: '~110с · лица и существа' },
+];
+
+const ULTRATEX_QUICK_TILES = [
+  { key: 'ultratex_fast_1k', name: '⚡ Fast 1024', tag: '1K', sub: '~60с · 1 проход → 4K' },
+  { key: 'ultratex_hero_4k', name: '👑 Hero 1536', tag: '+45° ★', sub: '~145с · 2 прохода + 4K' },
+  { key: 'ultratex_max_2k', name: '🔥 Max 2048', tag: '2K×10', sub: '~230с · максимум 4K' },
+  { key: 'ultratex_ultra_8k', name: '🌌 Ultra 8K', tag: '8K UV', sub: '~380с · 2× AI + 8K атлас' },
 ];
 
 const STAGE_META = {
   create: { eyebrow: 'ШАГ 1 · ГЕНЕРАЦИЯ ФОРМЫ', title: 'Image → 3D Модель', cta: 'btnRunGeo' },
   refine: { eyebrow: 'ШАГ 2 · РЕТОПОЛОГИЯ ИЗ ЛАТЕНТОВ', title: 'Ретопо & Плотность сетки', cta: 'btnRunRefine' },
-  texture: { eyebrow: 'ШАГ 3 · МАТЕРИАЛЫ И ЦВЕТ', title: 'PBR Текстурирование', cta: 'btnRunTex' },
+  texture: { eyebrow: 'ШАГ 3 · KANDINSKY SUPERTEX 4K', title: 'PBR Текстурирование', cta: 'btnRunTex' },
+  ultratex: { eyebrow: 'ШАГ 3B · АВТОНОМНЫЙ FLUX.2 9B', title: 'UltraTex FLUX.2 + 4K Hybrid', cta: 'btnRunUltraTex' },
   export: { eyebrow: 'ШАГ 4 · ФАЙЛЫ И КАРТЫ', title: 'Экспорт 3D & PBR Карт', cta: null },
   batch: { eyebrow: 'БЕНЧМАРК ПРЕСЕТОВ', title: 'Тест-матрица качества', cta: 'btnRunBatch' },
 };
@@ -47,7 +55,16 @@ const state = {
   texSourceJobId: '',
   texCustomMeshUploaded: false,
   texCustomImgUploaded: false,
-  lastFullTexPreset: 'tex_balanced_2k',
+  lastFullTexPreset: 'tex_supertex_4k',
+  utPreset: 'ultratex_hero_4k',
+  utSides: 1,
+  utFrontPath: '',
+  utFrontUrl: '',
+  utSidePaths: ['', '', ''], // [right, back, left]
+  utMeshPath: '',
+  utSourceJobId: '',
+  utCustomMeshUploaded: false,
+  utCustomImgUploaded: false,
   busyStartedAt: 0,
   busyBaseStageText: '',
   busyProgressPct: 0,
@@ -174,7 +191,7 @@ function switchStage(stage) {
   document.querySelectorAll('.stage-rail [data-stage]').forEach(b => b.classList.toggle('active', b.dataset.stage === stage));
   $('railBtnBatch').classList.toggle('active', stage === 'batch');
 
-  ['create', 'refine', 'texture', 'export', 'batch'].forEach(s => {
+  ['create', 'refine', 'texture', 'ultratex', 'export', 'batch'].forEach(s => {
     $(`stage-${s}`)?.classList.toggle('hidden', s !== stage);
   });
 
@@ -182,7 +199,7 @@ function switchStage(stage) {
   $('stageEyebrow').textContent = meta.eyebrow;
   $('stagePanelTitle').textContent = meta.title;
 
-  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunBatch'].forEach(id => {
+  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunUltraTex', 'btnRunBatch'].forEach(id => {
     $(id)?.classList.toggle('hidden', id !== meta.cta);
   });
   $('leftFooter').classList.toggle('hidden', stage === 'export');
@@ -225,18 +242,23 @@ async function init() {
   state.projects = boot.projects || [];
   $('libRootPath').textContent = boot.library_root || '';
 
+  const kandiTexPresets = Object.fromEntries(
+    Object.entries(boot.presets_tex || {}).filter(([, v]) => (v.params?.tex_engine || 'kandinsky') !== 'ultratex')
+  );
   fillSelect($('geoPreset'), boot.presets_geo);
-  fillSelect($('texPreset'), boot.presets_tex);
+  fillSelect($('texPreset'), kandiTexPresets);
   fillFilterPresetSelect(boot.presets_geo, boot.presets_tex);
   buildBatchPresetChecks(boot.presets_geo);
 
-  // Default everyday preset = for_texture_100k or official_standard
+  // Default everyday preset = for_texture_100k & SuperTex 4K + UltraTex Hero 4K
   if (boot.presets_geo.for_texture_100k) $('geoPreset').value = 'for_texture_100k';
-  if (boot.presets_tex.tex_balanced_2k) $('texPreset').value = 'tex_balanced_2k';
+  if (kandiTexPresets.tex_supertex_4k) $('texPreset').value = 'tex_supertex_4k';
+  else if (kandiTexPresets.tex_balanced_2k) $('texPreset').value = 'tex_balanced_2k';
 
   renderQuickPresetTiles();
   selectGeoPreset($('geoPreset').value, false);
   selectTexPreset($('texPreset').value, false);
+  selectUltraTexPreset(state.utPreset, false);
 
   populateBlenders(boot.blenders, boot.settings.blender_path);
   applySettingsUI(boot.settings);
@@ -312,6 +334,107 @@ function renderQuickPresetTiles() {
   tWrap.querySelectorAll('[data-textile]').forEach(b => {
     b.addEventListener('click', () => selectTexPreset(b.dataset.textile, true));
   });
+
+  const utWrap = $('utQuickPresets');
+  if (utWrap) {
+    utWrap.innerHTML = ULTRATEX_QUICK_TILES.map(t => `
+      <button type="button" class="preset-tile" data-uttile="${escHtml(t.key)}">
+        <div class="pt-top"><span class="pt-name">${escHtml(t.name)}</span><span class="pt-tag">${escHtml(t.tag)}</span></div>
+        <div class="pt-sub">${escHtml(t.sub)}</div>
+      </button>`).join('');
+    utWrap.querySelectorAll('[data-uttile]').forEach(b => {
+      b.addEventListener('click', () => selectUltraTexPreset(b.dataset.uttile, true));
+    });
+  }
+}
+
+function selectUltraTexPreset(key, showToast = false) {
+  const preset = state.bootstrap?.presets_tex?.[key];
+  if (!preset) return;
+  state.utPreset = key;
+  document.querySelectorAll('[data-uttile]').forEach(b => b.classList.toggle('active', b.dataset.uttile === key));
+  const p = { ...(state.bootstrap?.defaults_tex || {}), ...(preset.params || {}) };
+  const setUt = (id, val) => {
+    const el = $(id);
+    if (!el || val === undefined) return;
+    if (el.type === 'checkbox') el.checked = Boolean(val);
+    else el.value = val;
+  };
+  setUt('ut_ultratex_resolution', p.ultratex_resolution);
+  setUt('ut_uv_resolution', p.uv_resolution);
+  setUt('ut_ultratex_upscale_2x', p.ultratex_upscale_2x);
+  setUt('ut_num_inference_steps', p.num_inference_steps);
+  setUt('ut_mr_inference_steps', p.mr_inference_steps);
+  setUt('ut_second_pass_45', p.ultratex_second_pass_45);
+  setUt('ut_second_pass_denoise', p.ultratex_second_pass_denoise);
+  setUt('ut_second_pass_elevation', p.ultratex_second_pass_elevation);
+  setUt('ut_hybrid_4k', p.ultratex_hybrid_4k);
+  setUt('ut_bottom_cure', p.bottom_cure);
+  setUt('ut_source_color_match', p.source_color_match);
+  setUt('ut_source_color_strength', p.source_color_strength);
+  setUt('ut_pbr_mr', p.ultratex_pbr_mr);
+  setUt('ut_bake_normal_from_highpoly', p.bake_normal_from_highpoly);
+  setUt('ut_export_highpoly_pbr', p.export_highpoly_pbr);
+  setUt('ut_lora_strength', p.ultratex_lora_strength);
+  setUt('ut_image_cfg', p.ultratex_image_cfg);
+  setUt('ut_white_rim_px', p.white_rim_px);
+  setUt('ut_hybrid_first_wins', p.hybrid_first_wins);
+  setUt('ut_hybrid_group_sharpness', p.hybrid_group_sharpness);
+  setUt('ut_ultratex_front_own', p.ultratex_front_own);
+  setUt('ut_uv_method', p.uv_method);
+
+  const est = preset.est_time || preset.estimated_time_rtx4090 || '';
+  const vram = preset.est_vram || (preset.peak_vram_gb ? `~${preset.peak_vram_gb} GB` : '');
+  if ($('utEstBadge')) $('utEstBadge').textContent = [est, vram].filter(Boolean).join(' · ');
+  if ($('utPresetCard')) $('utPresetCard').textContent = preset.description || preset.label || '';
+  syncUltraTexCtaLabel();
+  if (showToast) toast(`Пресет UltraTex: ${preset.label}`);
+}
+
+function syncUltraTexCtaLabel() {
+  const btn = $('btnRunUltraTex');
+  if (!btn) return;
+  const uv = Number($('ut_uv_resolution')?.value || 4096);
+  const k = uv >= 8192 ? '8K' : (uv >= 4096 ? '4K' : '2K');
+  btn.textContent = `⚡ Запечь UltraTex FLUX.2 ${k}`;
+}
+
+function readUltraTexParams() {
+  const d = state.bootstrap?.defaults_tex || {};
+  const presetP = state.bootstrap?.presets_tex?.[state.utPreset]?.params || {};
+  const base = { ...d, ...presetP, tex_engine: 'ultratex', mode: 'full' };
+  const num = (id, fb) => ($(id) ? Number($(id).value) : fb);
+  const chk = (id, fb) => ($(id) ? Boolean($(id).checked) : fb);
+  return {
+    ...base,
+    tex_engine: 'ultratex',
+    mode: 'full',
+    remove_background: chk('ut_remove_background', false),
+    ultratex_resolution: num('ut_ultratex_resolution', 1536),
+    uv_resolution: num('ut_uv_resolution', 4096),
+    ultratex_upscale_2x: chk('ut_ultratex_upscale_2x', false),
+    seed: num('ut_seed', 42),
+    num_inference_steps: num('ut_num_inference_steps', 22),
+    mr_inference_steps: num('ut_mr_inference_steps', 16),
+    ultratex_second_pass_45: chk('ut_second_pass_45', true),
+    ultratex_second_pass_denoise: num('ut_second_pass_denoise', 0.60),
+    ultratex_second_pass_elevation: num('ut_second_pass_elevation', 15.0),
+    ultratex_hybrid_4k: chk('ut_hybrid_4k', true),
+    bottom_cure: chk('ut_bottom_cure', true),
+    source_color_match: chk('ut_source_color_match', false),
+    source_color_strength: num('ut_source_color_strength', 0.90),
+    ultratex_pbr_mr: chk('ut_pbr_mr', true),
+    bake_normal_from_highpoly: chk('ut_bake_normal_from_highpoly', true),
+    bake_ao_cavity: true,
+    export_highpoly_pbr: chk('ut_export_highpoly_pbr', false),
+    ultratex_lora_strength: num('ut_lora_strength', 1.0),
+    ultratex_image_cfg: num('ut_image_cfg', 1.0),
+    white_rim_px: num('ut_white_rim_px', 12.0),
+    hybrid_first_wins: num('ut_hybrid_first_wins', 2.0),
+    hybrid_group_sharpness: num('ut_hybrid_group_sharpness', 7.0),
+    ultratex_front_own: num('ut_ultratex_front_own', 0.22),
+    uv_method: $('ut_uv_method')?.value || 'auto',
+  };
 }
 
 function selectGeoPreset(key, showToast = false) {
@@ -501,16 +624,19 @@ function applyTexParams(p) {
 }
 
 function readTexParams() {
-  const d = state.bootstrap.defaults_tex;
+  const presetParams = state.bootstrap?.presets_tex?.[$('texPreset')?.value]?.params || {};
+  const d = { ...(state.bootstrap?.defaults_tex || {}), ...presetParams };
   const p = {};
   for (const k of Object.keys(d)) {
-    if (['view_weights', 'owner_factors', 'cosine_thresholds'].includes(k)) continue;
+    if (['view_weights', 'owner_factors', 'cosine_thresholds', 'side_image_paths'].includes(k)) continue;
     const el = $(`tex_${k}`);
     if (!el) { p[k] = d[k]; continue; }
     if (el.type === 'checkbox') p[k] = el.checked;
     else if (typeof d[k] === 'number') p[k] = Number(el.value);
     else p[k] = el.value;
   }
+  p.tex_engine = 'kandinsky';
+  p.side_image_paths = [];
   p.view_weights = [0, 1, 2, 3, 4, 5].map(i => Number($(`vw_${i}`).value));
   p.owner_factors = [0, 1, 2, 3, 4, 5].map(i => Number($(`of_${i}`).value));
   p.cosine_thresholds = [0, 1, 2, 3, 4, 5].map(i => Number($(`ct_${i}`).value));
@@ -600,9 +726,19 @@ function findBestMeshVersionsForTex(model, job) {
       });
     }
   }
-  // Smart ranking for PBR UV unwrapping (Astra fix: prefer 100k Retopo / for_texture_100k over 50k draft_fast!)
+  // Keep full Detail sculpt selected when viewing a full/high-poly mesh (>=250k); otherwise rank 100k Retopo first
+  const preferFullSculpt = Boolean(
+    state.activeSlot === 'detail'
+    || (job?.kind === 'geo' && (job.mesh_stats?.detail?.faces || 0) >= 250000)
+    || (job?.kind === 'tex' && (job.mesh_stats?.textured?.faces || 0) >= 250000)
+  );
   function texMeshRank(c) {
     const f = c.faces || 999999;
+    if (preferFullSculpt) {
+      if (f >= 250000 && c.mode !== 'redecode') return [0, -f];
+      if (f >= 250000) return [1, -f];
+      return [2, Math.abs(100000 - f)];
+    }
     const isTexPreset = c.mode === 'redecode' || ['for_texture_100k', 'redecode_for_tex_100k'].includes(c.preset);
     if (f >= 68000 && f <= 165000 && isTexPreset) return [0, Math.abs(f - 100000)];
     if (f >= 65000 && f <= 180000) return [1, Math.abs(f - 100000)];
@@ -655,6 +791,17 @@ function syncContextualStagesWithActiveModel() {
       $('texDropHint')?.classList.remove('hidden');
     }
     if ($('tex_source_job_id')) $('tex_source_job_id').value = '';
+    if (!state.utCustomMeshUploaded) {
+      state.utMeshPath = '';
+      state.utSourceJobId = '';
+    }
+    if (!state.utCustomImgUploaded) {
+      state.utFrontPath = '';
+      state.utFrontUrl = '';
+      $('utImgPreviewFront')?.classList.add('hidden');
+      $('utImgMetaFront')?.classList.add('hidden');
+      $('utDropHintFront')?.classList.remove('hidden');
+    }
   }
 
   // 1. Sync Refine stage
@@ -747,6 +894,65 @@ function syncContextualStagesWithActiveModel() {
 
   if (latestTexJob && $('tex_source_job_id')) {
     $('tex_source_job_id').value = latestTexJob.job_id;
+  }
+
+  // 2B. Sync Standalone UltraTex FLUX.2 stage (#stage-ultratex)
+  const utCard = $('utActiveMeshCard');
+  function syncUtFrontFromModel(preferredChoice = null) {
+    if (state.utCustomImgUploaded) return;
+    const refJob = (model?.versions || []).find(v => v.image_path && v.urls?.input_image) || job;
+    const imgPath = preferredChoice?.image_path || refJob?.image_path || '';
+    const imgUrl = preferredChoice?.input_url || refJob?.urls?.input_image || '';
+    if (imgPath && imgUrl) {
+      state.utFrontPath = imgPath;
+      state.utFrontUrl = imgUrl;
+      showDropPreview('utImgPreviewFront', 'utDropHintFront', 'utImgMetaFront', imgUrl, 'Front (0°) · Авто из модели', 0);
+      const geoUsedRmbg = (model?.versions || []).some(v => v.kind === 'geo' && v.params?.remove_background === true)
+        || Boolean(refJob?.params?.remove_background);
+      if ($('ut_remove_background')) $('ut_remove_background').checked = geoUsedRmbg;
+    }
+  }
+
+  if (utCard && !state.utCustomMeshUploaded) {
+    if (meshChoices.length) {
+      const utChosen = meshChoices.find(c => c.job_id === state.utSourceJobId) || meshChoices[0];
+      state.utMeshPath = utChosen.path;
+      state.utSourceJobId = utChosen.job_id;
+      if ($('ut_project')) $('ut_project').value = model?.project || job?.project || 'default';
+
+      const thumb = model?.thumb_url || job?.urls?.thumb || utChosen.input_url || '';
+      const utSelectHtml = meshChoices.length > 1 ? `
+        <select id="utTargetVersionSelect" class="tmc-mesh-select">
+          ${meshChoices.map(c => `<option value="${escHtml(c.job_id)}" ${c.job_id === utChosen.job_id ? 'selected' : ''}>${c.mode === 'redecode' ? 'Ретопо' : 'Detail'} · ${fmtFaces(c.faces)} △ (${escHtml(c.preset || c.mode)})</option>`).join('')}
+        </select>` : `<div class="tmc-meta">Сетка: <b>${fmtFaces(utChosen.faces)} △</b> (${escHtml(utChosen.preset || utChosen.mode)})</div>`;
+
+      utCard.innerHTML = `
+        ${thumb ? `<img class="tmc-thumb" src="${escHtml(thumb)}" alt="mesh" />` : '<div class="tmc-thumb"></div>'}
+        <div class="tmc-body">
+          <div class="tmc-title">${escHtml(model?.title || job?.title || utChosen.job_id)}</div>
+          ${utSelectHtml}
+        </div>`;
+
+      $('utTargetVersionSelect')?.addEventListener('change', (e) => {
+        const picked = meshChoices.find(c => c.job_id === e.target.value);
+        if (picked) {
+          state.utSourceJobId = picked.job_id;
+          state.utMeshPath = picked.path;
+          const utHi = (picked.faces || 0) > 180000 && Boolean(findDetailLatentForChosenMesh(picked, model, job));
+          $('utHighPolyGuard')?.classList.toggle('hidden', !utHi);
+          syncUtFrontFromModel(picked);
+        }
+      });
+
+      const utHi = (utChosen.faces || 0) > 180000 && Boolean(findDetailLatentForChosenMesh(utChosen, model, job));
+      $('utHighPolyGuard')?.classList.toggle('hidden', !utHi);
+      syncUtFrontFromModel(utChosen);
+    } else if (!state.utMeshPath) {
+      utCard.innerHTML = '<div class="hint">Выберите 3D-модель справа или загрузите свой <code>.glb / .obj</code>.</div>';
+      $('utHighPolyGuard')?.classList.add('hidden');
+    }
+  } else if (utCard && state.utCustomMeshUploaded) {
+    syncUtFrontFromModel(null);
   }
 
   // Show 1-click "Enhance Existing PBR with 4K Normal + 1.5M UV" button when model has both PBR & High-Poly (>180k)
@@ -889,10 +1095,14 @@ function renderExportStage(model, job) {
     ['🔍 360° Осмотр (12 камер)', tu.inspection_sheet],
     ['2×3 Сравнение методов', tu.macro_comparison_sheet],
     ['4K Tangent Normal Map', tu.baked_normal],
+    ['4K Ambient Occlusion', tu.baked_ao],
+    ['4K Curvature Cavity', tu.baked_cavity],
+    ['4K glTF ORM (AO+R+M)', tu.baked_orm],
     ['UV Albedo (BaseColor)', tu.baked_albedo],
     ['UV Metallic-Roughness', tu.baked_mr],
     ['Roughness Map', tu.baked_roughness],
     ['Metallic Map', tu.baked_metallic],
+    ['SuperTex 4× Albedo Sheet', tu.albedo_sheet_supertex],
     ['6-View Albedo Sheet', tu.albedo_sheet],
     ['6-View Material Sheet', tu.material_sheet],
     ['4-View PBR Render', tu.pbr_sheet],
@@ -953,8 +1163,16 @@ function renderRightAssetRail() {
       const ms = j.mesh_stats?.textured || j.mesh_stats?.detail || j.mesh_stats?.coarse || {};
       const isAct = state.currentJob?.job_id === j.job_id;
       const runVariantChips = [];
+      const jEng = (j.params?.tex_engine || '').toLowerCase();
+      const jIsSuper = j.kind === 'tex' && jEng !== 'ultratex' && (
+        j.params?.supertex_upscale_4x || j.params?.supertex_hybrid_bake || j.params?.bottom_cure || j.params?.source_color_match || Number(j.params?.white_rim_px || 0) > 0
+      );
+      const jBadgeTag = j.kind === 'tex'
+        ? (jEng === 'ultratex' ? '⚡ ULTRATEX' : (jIsSuper ? '👑 SUPERTEX' : 'PBR'))
+        : 'GEO';
       if (j.urls?.textured_normal_glb) {
-        runVariantChips.push(`<button type="button" class="slot-chip has-norm" data-rail-job-slot="${escHtml(j.job_id)}:pbr_normal" title="Открыть Метод 1: PBR + 4K Normal Map">★ +4K Norm</button>`);
+        const aoSuffix = j.urls?.baked_ao ? '/AO' : '';
+        runVariantChips.push(`<button type="button" class="slot-chip has-norm" data-rail-job-slot="${escHtml(j.job_id)}:pbr_normal" title="Открыть Метод 1: PBR + 4K Normal${aoSuffix}">★ +4K Norm${aoSuffix}</button>`);
       }
       if (j.urls?.highpoly_textured_glb) {
         const hfc = j.highpoly_pbr_stats?.high_faces ? ` ${fmtFaces(j.highpoly_pbr_stats.high_faces)}` : ' 1.5M';
@@ -963,7 +1181,7 @@ function renderRightAssetRail() {
       return `<div class="rail-card ${isAct ? 'active' : ''}" data-rail-job="${escHtml(j.job_id)}">
         <div class="rc-media">
           ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(j.title)}" />` : ''}
-          <span class="rc-badge">${j.kind === 'tex' ? 'PBR' : 'GEO'} · ${escHtml(j.preset || j.mode)}</span>
+          <span class="rc-badge">${jBadgeTag} · ${escHtml(j.preset || j.mode)}</span>
           <div class="rc-actions-overlay">
             <button type="button" class="rc-icon-btn" data-rail-job-ab="${escHtml(j.job_id)}" title="Сравнить в окне B">A/B</button>
           </div>
@@ -1027,21 +1245,35 @@ function renderRightAssetRail() {
     const isAct = state.currentModel?.model_id === m.model_id;
     const slots = m.slots || {};
     const pv = m.pbr_variants || {};
-    const texVer = (m.versions || []).find(v => v.kind === 'tex');
+    const texEngines = m.tex_engines || {};
+    const texVer = (m.versions || []).find(v => v.job_id === slots.textured?.job_id) || (m.versions || []).find(v => v.kind === 'tex' && v.status === 'done');
     const hasNorm = Boolean(pv.normal_4k?.url || texVer?.urls?.textured_normal_glb);
+    const hasAo = Boolean(texVer?.urls?.baked_ao || slots.textured?.has_ao);
     const hasHp = Boolean(pv.highpoly_4k?.url || texVer?.urls?.highpoly_textured_glb);
     const hpFaces = pv.highpoly_4k?.faces || texVer?.highpoly_pbr_stats?.high_faces || slots.detail?.faces || 0;
+    const pbrEng = slots.textured?.tex_engine || 'kandinsky';
+    const pbrLbl = pbrEng === 'ultratex' ? '⚡ UltraTex' : (pbrEng === 'supertex' ? '👑 SuperTex' : 'PBR');
+    const pbrCls = pbrEng === 'ultratex' ? 'has-ultratex' : (pbrEng === 'supertex' ? 'has-supertex' : 'has-pbr');
 
     const baseChips = [
-      ['detail', 'Detail'],
-      ['redecode', 'Ретопо'],
-      ['textured', 'PBR'],
-    ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
+      ['detail', 'Detail', 'has-geo'],
+      ['redecode', 'Ретопо', 'has-geo'],
+      ['textured', pbrLbl, pbrCls],
+    ].filter(([k]) => slots[k]?.url).map(([k, lbl, cls]) => {
       const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
-      return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-rail-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
+      return `<button type="button" class="slot-chip ${cls}" data-rail-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
     });
+    // If model has BOTH SuperTex/Kandinsky AND UltraTex versions, show quick switch chip for the secondary engine too!
+    for (const [eKey, eSlot] of Object.entries(texEngines)) {
+      if (eKey !== pbrEng && eSlot?.job_id) {
+        const altLbl = eKey === 'ultratex' ? '⚡ UltraTex' : (eKey === 'supertex' ? '👑 SuperTex' : '🎨 PBR');
+        const altCls = eKey === 'ultratex' ? 'has-ultratex' : (eKey === 'supertex' ? 'has-supertex' : 'has-pbr');
+        baseChips.push(`<button type="button" class="slot-chip ${altCls}" data-rail-slot="${escHtml(m.model_id)}:${escHtml(eSlot.job_id)}" title="Открыть версию движка ${altLbl}">${altLbl}</button>`);
+      }
+    }
     if (hasNorm) {
-      baseChips.push(`<button type="button" class="slot-chip has-norm" data-rail-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: Оптимизированная сетка + 4K Normal Map с High-Poly">★ +4K Norm</button>`);
+      const aoTxt = hasAo ? '/AO' : '';
+      baseChips.push(`<button type="button" class="slot-chip has-norm" data-rail-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: Оптимизированная сетка + 4K Normal${aoTxt} с High-Poly">★ +4K Norm${aoTxt}</button>`);
     }
     if (hasHp) {
       baseChips.push(`<button type="button" class="slot-chip has-hp" data-rail-slot="${escHtml(m.model_id)}:pbr_highpoly" title="Метод 2: Честная High-Poly геометрия + 4K PBR">💎 PBR ${fmtFaces(hpFaces) || '1.5M'}</button>`);
@@ -1357,6 +1589,79 @@ function bindUI() {
     if ($('tex_remove_background')) $('tex_remove_background').checked = needRmbg;
   });
 
+  // UltraTex FLUX.2 Dropzones (Front + 3 optional Turnaround sides) & controls
+  setupImageDropzone('utDropzoneFront', 'utFileInputFront', 'utImgPreviewFront', 'utDropHintFront', 'utImgMetaFront', (info) => {
+    state.utFrontPath = info.path;
+    state.utFrontUrl = info.url;
+    state.utCustomImgUploaded = true;
+    const needRmbg = (info.has_transparency === false)
+      ? true
+      : (info.has_alpha === false ? true : !info.filename.toLowerCase().includes('rgba'));
+    if ($('ut_remove_background')) $('ut_remove_background').checked = needRmbg;
+  });
+
+  [
+    ['utDzRight', 'utInputRight', 'utPrevRight', 'utHintRight', 0],
+    ['utDzBack', 'utInputBack', 'utPrevBack', 'utHintBack', 1],
+    ['utDzLeft', 'utInputLeft', 'utPrevLeft', 'utHintLeft', 2],
+  ].forEach(([dzId, inId, imgId, hintId, sideIdx]) => {
+    const dz = $(dzId);
+    const inp = $(inId);
+    if (!dz || !inp) return;
+    dz.addEventListener('click', () => inp.click());
+    const onFile = async (f) => {
+      if (!f) return;
+      try {
+        const info = await uploadOne(f);
+        state.utSidePaths[sideIdx] = info.path;
+        $(imgId).src = info.url;
+        $(imgId).classList.remove('hidden');
+        $(hintId).classList.add('hidden');
+      } catch (e) { toast(e.message, 'err'); }
+    };
+    inp.addEventListener('change', () => onFile(inp.files?.[0]));
+    dz.addEventListener('dragover', (e) => { e.preventDefault(); dz.classList.add('dragover'); });
+    dz.addEventListener('dragleave', () => dz.classList.remove('dragover'));
+    dz.addEventListener('drop', (e) => { e.preventDefault(); dz.classList.remove('dragover'); onFile(e.dataTransfer?.files?.[0]); });
+  });
+
+  document.querySelectorAll('#utSidesSeg [data-utsides]').forEach(b => {
+    b.addEventListener('click', () => {
+      state.utSides = Number(b.dataset.utsides) || 1;
+      document.querySelectorAll('#utSidesSeg [data-utsides]').forEach(x => x.classList.toggle('active', x === b));
+      $('utTurnaroundGrid')?.classList.toggle('hidden', state.utSides !== 4);
+    });
+  });
+
+  $('utRandSeed')?.addEventListener('click', () => {
+    $('ut_seed').value = Math.floor(Math.random() * 2147483647);
+  });
+  $('btnUtUseModelImg')?.addEventListener('click', () => {
+    state.utCustomImgUploaded = false;
+    syncContextualStagesWithActiveModel();
+    toast('Подставлен референс активной модели в UltraTex', 'ok');
+  });
+  $('btnUtPickMesh')?.addEventListener('click', () => $('utMeshInput')?.click());
+  $('utMeshInput')?.addEventListener('change', async () => {
+    const f = $('utMeshInput').files?.[0];
+    if (!f) return;
+    const info = await uploadOne(f);
+    state.utMeshPath = info.path;
+    state.utSourceJobId = '';
+    state.utCustomMeshUploaded = true;
+    $('utActiveMeshCard').innerHTML = `
+      <div class="tmc-body">
+        <div class="tmc-title">📄 ${escHtml(info.filename)}</div>
+        <div class="tmc-meta">Внешний 3D-меш · <button type="button" class="btn-link" id="btnResetUtMesh">Вернуть авто-меш</button></div>
+      </div>`;
+    $('btnResetUtMesh')?.addEventListener('click', () => {
+      state.utCustomMeshUploaded = false;
+      syncContextualStagesWithActiveModel();
+    });
+    $('utHighPolyGuard')?.classList.add('hidden');
+    toast(`Загружен свой меш для UltraTex: ${info.filename}`, 'ok');
+  });
+
   window.addEventListener('paste', async (e) => {
     const item = Array.from(e.clipboardData?.items || []).find(x => x.type.startsWith('image/'));
     if (!item) return;
@@ -1366,7 +1671,13 @@ function bindUI() {
     const needRmbg = (info.has_transparency === false)
       ? true
       : (info.has_alpha === false ? true : !info.filename.toLowerCase().includes('rgba'));
-    if (state.stage === 'texture') {
+    if (state.stage === 'ultratex') {
+      state.utFrontPath = info.path;
+      state.utFrontUrl = info.url;
+      state.utCustomImgUploaded = true;
+      if ($('ut_remove_background')) $('ut_remove_background').checked = needRmbg;
+      showDropPreview('utImgPreviewFront', 'utDropHintFront', 'utImgMetaFront', info.url, info.filename, info.size);
+    } else if (state.stage === 'texture') {
       state.texImagePath = info.path;
       state.texImageUrl = info.url;
       state.texCustomImgUploaded = true;
@@ -1429,8 +1740,9 @@ function bindUI() {
     toast('Подставлен меш активной модели', 'ok');
   });
 
-  // Sync Stage 1 Create -> Texture quick jump & High-Poly checkboxes
+  // Sync Stage 1 Create -> Texture / UltraTex quick jump & High-Poly checkboxes
   $('btnGoTextureStage')?.addEventListener('click', () => switchStage('texture'));
+  $('btnGoUltraTexStage')?.addEventListener('click', () => switchStage('ultratex'));
   $('geoChainMethod1Normal')?.addEventListener('change', (e) => {
     if ($('tex_bake_normal_from_highpoly')) $('tex_bake_normal_from_highpoly').checked = e.target.checked;
   });
@@ -1448,6 +1760,8 @@ function bindUI() {
   $('btnRunGeo').addEventListener('click', runGeo);
   $('btnRunRefine').addEventListener('click', runRefineStage);
   $('btnRunTex').addEventListener('click', runTex);
+  $('btnRunUltraTex')?.addEventListener('click', runUltraTex);
+  $('ut_uv_resolution')?.addEventListener('change', syncUltraTexCtaLabel);
   $('btnRunBatch').addEventListener('click', runBatchPresets);
   $('btnEnhanceExistingPbr')?.addEventListener('click', async () => {
     const jid = $('btnEnhanceExistingPbr')?.dataset?.texJobId;
@@ -1657,7 +1971,7 @@ function bindUI() {
       return;
     }
     const j = findJobById(val);
-    if (j) openJob(j, state.currentModel, j.kind === 'tex' ? 'textured' : null);
+    if (j) openJob(j, state.currentModel, null);
   });
   $('btnOpenActiveInspector').addEventListener('click', () => {
     if (state.currentModel) openModelInspector(state.currentModel, state.currentJob?.job_id);
@@ -1881,14 +2195,16 @@ async function runGeo() {
   const autoPbr = Boolean($('geoAutoChainPbr')?.checked) && params.mode === 'full';
 
   if (autoPbr) {
-    const texPresetKey = $('geoAutoTexPreset')?.value || 'tex_ultra_4k';
+    const texPresetKey = $('geoAutoTexPreset')?.value || 'tex_supertex_4k';
     const presetDefaults = state.bootstrap?.presets_tex?.[texPresetKey]?.params || {};
+    const wantNorm = Boolean($('geoChainMethod1Normal')?.checked ?? true);
     const mergedTexParams = {
       ...(state.bootstrap?.defaults_tex || {}),
       ...presetDefaults,
       mode: 'full',
       remove_background: Boolean(params.remove_background),
-      bake_normal_from_highpoly: Boolean($('geoChainMethod1Normal')?.checked ?? true),
+      bake_normal_from_highpoly: wantNorm,
+      bake_ao_cavity: wantNorm,
       export_highpoly_pbr: Boolean($('geoChainMethod2Highpoly')?.checked ?? false),
     };
     state.bufferedJobEvents = [];
@@ -2067,6 +2383,94 @@ async function runTex() {
   }
 }
 
+async function runUltraTex() {
+  const params = readUltraTexParams();
+  const model = state.currentModel;
+  const job = state.currentJob;
+  const proj = $('ut_project')?.value.trim() || model?.project || job?.project || 'default';
+  const titleBase = $('ut_title')?.value.trim() || (model?.title ? `${model.title} — UltraTex 4K` : '');
+
+  if (!state.utMeshPath && !state.utSourceJobId) {
+    return toast('Выберите 3D-модель справа или загрузите свой меш!', 'err');
+  }
+  if (!state.utFrontPath && !state.utSourceJobId) {
+    return toast('Загрузите Front-референс для UltraTex!', 'err');
+  }
+  const sidePaths = state.utSides === 4 ? state.utSidePaths.filter(Boolean) : [];
+  if (state.utSides === 4 && sidePaths.length < 3) {
+    return toast('В режиме Turnaround (4 стороны) загрузите все 4 ракурса: Front, Right, Back, Left!', 'err');
+  }
+
+  // Smart Auto-Retopo 100k before UltraTex if High-Poly > 180k guard is checked
+  const utGuardVisible = !$('utHighPolyGuard')?.classList.contains('hidden');
+  if (utGuardVisible && $('utAutoRetopo100k')?.checked && !state.utCustomMeshUploaded) {
+    const chosenJob = state.utSourceJobId ? findJobById(state.utSourceJobId) : null;
+    const latJob = findDetailLatentForChosenMesh(chosenJob, model, job);
+    if (latJob) {
+      const pendingAction = {
+        type: 'tex_after_redecode',
+        awaitingPostResponse: true,
+        expectedJobId: '',
+        texParams: { ...params, side_image_paths: sidePaths },
+        texPreset: state.utPreset,
+        imagePath: state.utFrontPath,
+        sideImagePaths: sidePaths,
+        project: proj,
+        title: titleBase,
+      };
+      state.bufferedJobEvents = [];
+      state.chainedNextAction = pendingAction;
+      try {
+        setBusyUI(true, 'Шаг 1/2: Авто-ретопо 100k (~10с)...');
+        const geoRes = await api('/api/geo/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project: proj,
+            title: `${model?.title || latJob.title} — 100k (под PBR)`,
+            source_job_id: latJob.job_id,
+            preset: 'redecode_for_tex_100k',
+            params: { mode: 'redecode', source_job_id: latJob.job_id, n_faces: 100000 },
+          }),
+        });
+        pendingAction.expectedJobId = geoRes.job_id || '';
+        pendingAction.awaitingPostResponse = false;
+        const queued = state.bufferedJobEvents.splice(0);
+        for (const qEv of queued) handleEvent(qEv);
+        toast('Авто-ретопо 100k запущено → далее автоматически стартует UltraTex FLUX.2!', 'info');
+        return;
+      } catch (e) {
+        state.chainedNextAction = null;
+        const queued = state.bufferedJobEvents.splice(0);
+        for (const qEv of queued) handleEvent(qEv);
+        setBusyUI(false, 'Ошибка');
+        return toast(e.message, 'err');
+      }
+    }
+  }
+
+  try {
+    setBusyUI(true, `UltraTex FLUX.2 (${params.ultratex_resolution}px → 4K UV)...`);
+    await api('/api/ultratex/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        image_path: state.utFrontPath,
+        side_image_paths: sidePaths,
+        mesh_path: state.utMeshPath,
+        source_job_id: state.utSourceJobId,
+        project: proj,
+        title: titleBase,
+        preset: state.utPreset,
+        params: { ...params, source_job_id: state.utSourceJobId, side_image_paths: sidePaths },
+      }),
+    });
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
 async function runBatchPresets() {
   if (!state.geoImagePath) return toast('Сначала выберите референс во вкладке «Создать»!', 'err');
   const presets = Array.from(document.querySelectorAll('.batch-preset-cb:checked')).map(c => c.value);
@@ -2095,9 +2499,17 @@ const STAGE_PROGRESS_PCT = {
   rmbg: 8,
   load_geo: 12,
   uv_blender: 14,
+  uv_unwrap: 12,
+  ultratex_prep: 16,
   load_tex: 18,
+  load_ultratex: 20,
   rebake_def: 35,
-  def_bake: 90,
+  ultratex_mr: 62,
+  ultratex_pass2: 74,
+  supertex_upscale: 84,
+  ultratex_bake: 88,
+  def_bake: 88,
+  source_color: 91,
   normal_bake_4k: 94,
   highpoly_uv_transfer: 96,
   macro_compare_render: 97,
@@ -2111,7 +2523,7 @@ function updateBusyStageLabel() {
 }
 
 function setBusyUI(busy, stageText) {
-  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunBatch'].forEach(id => {
+  ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunUltraTex', 'btnRunBatch'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
   if (state.busyTimerHandle) {
@@ -2160,7 +2572,10 @@ function handleEvent(ev) {
     let stageLabel = 'Detail';
     if (ev.stage === 'coarse') { overall = Math.round(pct * 0.45); stageLabel = 'Coarse'; }
     else if (ev.stage === 'detail') { overall = Math.round(45 + pct * 0.45); stageLabel = 'Detail'; }
-    else if (ev.stage === 'tex') { overall = Math.round(18 + pct * 0.72); stageLabel = 'PBR DiT'; }
+    else if (ev.stage === 'tex') { overall = Math.round(18 + pct * 0.66); stageLabel = 'CogView4 DiT'; }
+    else if (ev.stage === 'ultratex_albedo') { overall = Math.round(22 + pct * 0.38); stageLabel = 'FLUX.2 Albedo'; }
+    else if (ev.stage === 'ultratex_mr') { overall = Math.round(60 + pct * 0.14); stageLabel = 'FLUX.2 MR'; }
+    else if (ev.stage === 'ultratex_pass2') { overall = Math.round(74 + pct * 0.14); stageLabel = 'FLUX.2 +45°'; }
     state.busyProgressPct = Math.max(state.busyProgressPct || 0, overall);
     state.busyBaseStageText = `${stageLabel} ${ev.step}/${ev.total}`;
     updateBusyStageLabel();
@@ -2231,13 +2646,16 @@ function handleEvent(ev) {
       }
       // Already <=180k: proceed straight to PBR!
       state.chainedNextAction = null;
-      setBusyUI(true, 'Шаг 2/2: Генерация PBR-текстуры...');
-      api('/api/tex/run', {
+      const isUtChain = next.texParams?.tex_engine === 'ultratex';
+      setBusyUI(true, isUtChain ? 'Шаг 2/2: UltraTex FLUX.2 4K...' : 'Шаг 2/2: Генерация PBR-текстуры...');
+      api(isUtChain ? '/api/ultratex/run' : '/api/tex/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image_path: next.imagePath,
+          side_image_paths: next.sideImagePaths || [],
           source_job_id: ev.job.job_id,
+          source_mesh_job_id: ev.job.job_id,
           project: next.project,
           title: next.title,
           preset: next.texPreset,
@@ -2258,13 +2676,16 @@ function handleEvent(ev) {
       ev.job?.kind === 'geo'
     ) {
       state.chainedNextAction = null;
-      setBusyUI(true, 'Шаг 2/2: Генерация PBR-текстуры...');
-      api('/api/tex/run', {
+      const isUtChain = next.texParams?.tex_engine === 'ultratex';
+      setBusyUI(true, isUtChain ? 'Шаг 2/2: UltraTex FLUX.2 4K...' : 'Шаг 2/2: Генерация PBR-текстуры...');
+      api(isUtChain ? '/api/ultratex/run' : '/api/tex/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           image_path: next.imagePath,
+          side_image_paths: next.sideImagePaths || [],
           source_job_id: ev.job.job_id,
+          source_mesh_job_id: ev.job.job_id,
           project: next.project,
           title: next.title,
           preset: next.texPreset,
@@ -2409,7 +2830,13 @@ function updateVersionSwitcherBar(job, model) {
     const opt = document.createElement('option');
     opt.value = v.job_id;
     const ms = v.mesh_stats?.textured || v.mesh_stats?.detail || v.mesh_stats?.coarse || {};
-    const lbl = v.kind === 'tex' ? ((ms.faces || 0) >= 500000 ? 'PBR High-Poly' : 'PBR (База без Normal)') : roleLabel(v.stage_role || v.mode);
+    const vEng = (v.params?.tex_engine || '').toLowerCase();
+    const vSuper = v.kind === 'tex' && vEng !== 'ultratex' && (
+      v.params?.supertex_upscale_4x || v.params?.supertex_hybrid_bake || v.params?.bottom_cure || v.params?.source_color_match || Number(v.params?.white_rim_px || 0) > 0
+    );
+    const lbl = v.kind === 'tex'
+      ? (vEng === 'ultratex' ? '⚡ UltraTex FLUX.2' : (vSuper ? '👑 SuperTex 4K' : ((ms.faces || 0) >= 500000 ? 'PBR High-Poly' : 'PBR (База)')))
+      : roleLabel(v.stage_role || v.mode);
     opt.textContent = `${lbl} · ${fmtFaces(ms.faces)}`;
     vSel.appendChild(opt);
   }
@@ -2423,8 +2850,21 @@ function updateVersionSwitcherBar(job, model) {
 
   const cmpSel = $('vbarCompareBSelect');
   cmpSel.innerHTML = '<option value="">Окно B (авто)</option>';
-  // Direct A/B comparison of PBR methods on the active model!
+  // Direct A/B comparison of PBR engines & methods on the active model (matching active variant: normal_4k vs standard)!
   const pbrVars = m?.pbr_variants || {};
+  const texEnginesCmp = m?.tex_engines || {};
+  const wantVarKey = state.activeSlot === 'pbr_highpoly' ? 'highpoly_4k' : (state.activeSlot === 'pbr_normal' ? 'normal_4k' : 'standard');
+  for (const [eKey, eSlot] of Object.entries(texEnginesCmp)) {
+    const matchedVar = eSlot?.variants?.[wantVarKey] || eSlot?.variants?.normal_4k || eSlot?.variants?.standard || eSlot;
+    if (matchedVar?.url) {
+      const o = document.createElement('option');
+      o.value = `url:${matchedVar.url}`;
+      const eTitle = eKey === 'ultratex' ? '⚡ UltraTex FLUX.2 4K' : (eKey === 'supertex' ? '👑 SuperTex 4K' : '🎨 База Kandinsky PBR');
+      const vTag = matchedVar.variant === 'normal_4k' ? ' +4K Norm' : (matchedVar.variant === 'highpoly_4k' ? ' 1.5M' : '');
+      o.textContent = `${eTitle}${vTag} (${fmtFaces(matchedVar.faces)})`;
+      cmpSel.appendChild(o);
+    }
+  }
   if (pbrVars.standard?.url) {
     const o = document.createElement('option');
     o.value = `url:${pbrVars.standard.url}`;
@@ -2478,36 +2918,69 @@ function buildSlotsFromModelAndJob(job, model) {
     }
   }
   const pv = model?.pbr_variants || {};
-  const texJob = slots.textured?.job || (job?.kind === 'tex' ? job : null);
-  if (pv.normal_4k?.url) {
-    slots.pbr_normal = {
-      url: pv.normal_4k.url,
-      stats: { ...(slots.textured?.stats || {}), faces: pv.normal_4k.faces },
-      job: texJob || job,
-      label: 'PBR + 4K Normal',
-    };
-  } else if (texJob?.urls?.textured_normal_glb) {
-    slots.pbr_normal = {
-      url: texJob.urls.textured_normal_glb,
-      stats: slots.textured?.stats || texJob.mesh_stats?.textured,
-      job: texJob,
-      label: 'PBR + 4K Normal',
-    };
-  }
-  if (pv.highpoly_4k?.url) {
-    slots.pbr_highpoly = {
-      url: pv.highpoly_4k.url,
-      stats: { faces: pv.highpoly_4k.faces || slots.detail?.stats?.faces },
-      job: texJob || job,
-      label: 'PBR 1.5M High-Poly',
-    };
-  } else if (texJob?.urls?.highpoly_textured_glb) {
-    slots.pbr_highpoly = {
-      url: texJob.urls.highpoly_textured_glb,
-      stats: { faces: texJob.highpoly_pbr_stats?.high_faces || slots.detail?.stats?.faces },
-      job: texJob,
-      label: 'PBR 1.5M High-Poly',
-    };
+  // When user explicitly opens a specific `tex` job (e.g. SuperTex vs UltraTex), clear model-level tex slots first
+  // so an older or un-enhanced tex job never inherits another job's GLB (Astra P1 #4 fix)!
+  const explicitTexJob = job?.kind === 'tex' ? job : null;
+  if (explicitTexJob) {
+    slots.textured = null;
+    slots.pbr_normal = null;
+    slots.pbr_highpoly = null;
+    if (explicitTexJob.urls?.textured_glb) {
+      slots.textured = {
+        url: explicitTexJob.urls.textured_glb,
+        stats: explicitTexJob.mesh_stats?.textured,
+        job: explicitTexJob,
+        label: 'PBR',
+      };
+    }
+    if (explicitTexJob.urls?.textured_normal_glb) {
+      slots.pbr_normal = {
+        url: explicitTexJob.urls.textured_normal_glb,
+        stats: explicitTexJob.mesh_stats?.textured,
+        job: explicitTexJob,
+        label: 'PBR + 4K Normal',
+      };
+    }
+    if (explicitTexJob.urls?.highpoly_textured_glb) {
+      slots.pbr_highpoly = {
+        url: explicitTexJob.urls.highpoly_textured_glb,
+        stats: { faces: explicitTexJob.highpoly_pbr_stats?.high_faces || slots.detail?.stats?.faces },
+        job: explicitTexJob,
+        label: 'PBR 1.5M High-Poly',
+      };
+    }
+  } else {
+    const texJob = slots.textured?.job || null;
+    if (pv.normal_4k?.url) {
+      slots.pbr_normal = {
+        url: pv.normal_4k.url,
+        stats: { ...(slots.textured?.stats || {}), faces: pv.normal_4k.faces },
+        job: texJob || job,
+        label: 'PBR + 4K Normal',
+      };
+    } else if (texJob?.urls?.textured_normal_glb) {
+      slots.pbr_normal = {
+        url: texJob.urls.textured_normal_glb,
+        stats: slots.textured?.stats || texJob.mesh_stats?.textured,
+        job: texJob,
+        label: 'PBR + 4K Normal',
+      };
+    }
+    if (pv.highpoly_4k?.url) {
+      slots.pbr_highpoly = {
+        url: pv.highpoly_4k.url,
+        stats: { faces: pv.highpoly_4k.faces || slots.detail?.stats?.faces },
+        job: texJob || job,
+        label: 'PBR 1.5M High-Poly',
+      };
+    } else if (texJob?.urls?.highpoly_textured_glb) {
+      slots.pbr_highpoly = {
+        url: texJob.urls.highpoly_textured_glb,
+        stats: { faces: texJob.highpoly_pbr_stats?.high_faces || slots.detail?.stats?.faces },
+        job: texJob,
+        label: 'PBR 1.5M High-Poly',
+      };
+    }
   }
 
   const u = job?.urls || {};
@@ -2696,6 +3169,10 @@ function renderDrawerPreviews(job) {
     ['3D Обложка', u.thumb],
     ['Референс', u.input_image],
     ['4K Normal Map', u.baked_normal],
+    ['4K Ambient Occlusion', u.baked_ao],
+    ['4K Cavity (Кривизна)', u.baked_cavity],
+    ['4K glTF ORM', u.baked_orm],
+    ['SuperTex 4× Albedo', u.albedo_sheet_supertex],
     ['6-view Albedo', u.albedo_sheet],
     ['6-view Material', u.material_sheet],
     ['UV Albedo', u.baked_albedo],
@@ -2959,22 +3436,33 @@ async function refreshUnifiedModelsLibrary(seq = ++state.libRefreshSeq) {
     const thumb = m.thumb_url || '';
     const slots = m.slots || {};
     const pv = m.pbr_variants || {};
-    const texVer = (m.versions || []).find(v => v.kind === 'tex');
+    const texVer = (m.versions || []).find(v => v.job_id === slots.textured?.job_id) || (m.versions || []).find(v => v.kind === 'tex' && v.status === 'done');
     const hasNorm = Boolean(pv.normal_4k?.url || texVer?.urls?.textured_normal_glb);
     const hasHp = Boolean(pv.highpoly_4k?.url || texVer?.urls?.highpoly_textured_glb);
     const hpFaces = pv.highpoly_4k?.faces || texVer?.highpoly_pbr_stats?.high_faces || slots.detail?.faces || 0;
 
+    const pbrEng = slots.textured?.tex_engine || 'kandinsky';
+    const pbrLbl = pbrEng === 'ultratex' ? '⚡ UltraTex' : (pbrEng === 'supertex' ? '👑 SuperTex' : 'PBR');
+    const pbrCls = pbrEng === 'ultratex' ? 'has-ultratex' : (pbrEng === 'supertex' ? 'has-supertex' : 'has-pbr');
     const chipsArr = [
-      ['coarse', 'Coarse'],
-      ['detail', 'Detail'],
-      ['redecode', 'Ретопо'],
-      ['textured', 'PBR'],
-    ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
+      ['coarse', 'Coarse', 'has-geo'],
+      ['detail', 'Detail', 'has-geo'],
+      ['redecode', 'Ретопо', 'has-geo'],
+      ['textured', pbrLbl, pbrCls],
+    ].filter(([k]) => slots[k]?.url).map(([k, lbl, cls]) => {
       const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
-      return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-model-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
+      return `<button type="button" class="slot-chip ${cls}" data-model-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
     });
+    for (const [eKey, eSlot] of Object.entries(m.tex_engines || {})) {
+      if (eKey !== pbrEng && eSlot?.job_id) {
+        const altLbl = eKey === 'ultratex' ? '⚡ UltraTex' : (eKey === 'supertex' ? '👑 SuperTex' : '🎨 PBR');
+        const altCls = eKey === 'ultratex' ? 'has-ultratex' : (eKey === 'supertex' ? 'has-supertex' : 'has-pbr');
+        chipsArr.push(`<button type="button" class="slot-chip ${altCls}" data-model-slot="${escHtml(m.model_id)}:${escHtml(eSlot.job_id)}">${altLbl}</button>`);
+      }
+    }
     if (hasNorm) {
-      chipsArr.push(`<button type="button" class="slot-chip has-norm" data-model-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: PBR + 4K Normal Map">★ +4K Norm</button>`);
+      const aoTxt = (texVer?.urls?.baked_ao || slots.textured?.has_ao) ? '/AO' : '';
+      chipsArr.push(`<button type="button" class="slot-chip has-norm" data-model-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: PBR + 4K Normal${aoTxt}">★ +4K Norm${aoTxt}</button>`);
     }
     if (hasHp) {
       chipsArr.push(`<button type="button" class="slot-chip has-hp" data-model-slot="${escHtml(m.model_id)}:pbr_highpoly" title="Метод 2: Честная High-Poly сетка + 4K PBR">💎 PBR ${fmtFaces(hpFaces) || '1.5M'}</button>`);
@@ -3300,16 +3788,19 @@ function renderModelsStatus(models) {
   for (const [key, m] of Object.entries(models || {})) {
     const row = document.createElement('div');
     row.className = 'model-row';
+    const actionsHtml = m.local_only
+      ? `<span class="badge badge-ok">ЛОКАЛЬНО В MODELS/</span>`
+      : `<div style="display:flex;gap:5px">
+          <a class="btn btn-xs" href="${escHtml(m.url)}" target="_blank" style="text-decoration:none">HF ↗</a>
+          <button class="btn btn-xs btn-primary" data-dl="${escHtml(key)}">${m.downloaded ? 'Проверить' : 'Скачать'}</button>
+        </div>`;
     row.innerHTML = `
       <div class="model-head">
         <div>
           <b>${escHtml(m.label)}</b>
           <span class="badge ${m.downloaded ? 'badge-ok' : 'badge-info'}">${m.downloaded ? `ГОТОВО (${m.local_size_gb} GiB)` : `${m.size_gb} GiB`}</span>
         </div>
-        <div style="display:flex;gap:5px">
-          <a class="btn btn-xs" href="${escHtml(m.url)}" target="_blank" style="text-decoration:none">HF ↗</a>
-          <button class="btn btn-xs btn-primary" data-dl="${escHtml(key)}">${m.downloaded ? 'Проверить' : 'Скачать'}</button>
-        </div>
+        ${actionsHtml}
       </div>
       <div class="hint">${escHtml(m.description)}</div>
       <div class="hint" style="font-family:var(--mono)">${escHtml(m.local_dir)}</div>`;
@@ -3424,10 +3915,14 @@ async function pollStatus() {
     const txt = $('workerTxt');
     if (s.worker.busy) {
       dot.className = 'status-dot busy';
-      txt.textContent = s.worker.current_job?.kind === 'tex' ? 'Texturing...' : 'Generating...';
+      txt.textContent = s.worker.current_job?.tex_engine === 'ultratex'
+        ? 'UltraTex...'
+        : (s.worker.current_job?.kind === 'tex' ? 'Texturing...' : 'Generating...');
     } else if (s.worker.alive) {
       dot.className = 'status-dot ok';
-      txt.textContent = s.worker.models_loaded.geo ? 'Geo warm' : (s.worker.models_loaded.tex ? 'Tex warm' : 'Ready');
+      txt.textContent = s.worker.models_loaded.geo
+        ? 'Geo warm'
+        : (s.worker.models_loaded.ultratex ? 'UltraTex warm' : (s.worker.models_loaded.tex ? 'Tex warm' : 'Ready'));
     } else {
       dot.className = 'status-dot';
       txt.textContent = 'Idle';
