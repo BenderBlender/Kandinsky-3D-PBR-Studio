@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Kandinsky3D Studio — 3D Workspace</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232dd4bf'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b0f19'/%3E%3Cpath d='M32 11L51 22v20L32 53 13 42V22z' fill='none' stroke='url(%23g)' stroke-width='4.5'/%3E%3Cpath d='M32 11v21m0 0l19-10M32 32L13 22' stroke='url(%23g)' stroke-width='3' opacity='.65'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css?v=3.7" />
+  <link rel="stylesheet" href="/static/style.css?v=3.9" />
   <script type="importmap">
     {
       "imports": {
@@ -534,7 +534,7 @@
           <div class="segmented-toggle full-seg" id="texModeSeg">
             <button type="button" class="active" data-texmode="full">✦ Новый PBR</button>
             <button type="button" data-texmode="rediffuse_tex" title="Новый Seed/CFG по готовому UV-кэшу">🎲 Re-diffuse</button>
-            <button type="button" data-texmode="rebake_def" title="Мгновенное перепекание 6 ракурсов (~10с)">⚡ Re-bake</button>
+            <button type="button" data-texmode="rebake_def" title="Перепекание 6 ракурсов из кэша (~15–75с в зависимости от 1K–4K)">⚡ Re-bake</button>
           </div>
 
           <div class="preset-tile-grid" id="texQuickPresets" style="margin-top:8px"></div>
@@ -547,7 +547,7 @@
                 <select id="tex_mode">
                   <option value="full">Full PBR Pipeline</option>
                   <option value="rediffuse_tex">Re-diffuse (кэш UV)</option>
-                  <option value="rebake_def">Re-bake DEF (~10с)</option>
+                  <option value="rebake_def">Re-bake DEF (~15–75с)</option>
                 </select>
               </div>
             </div>
@@ -775,9 +775,22 @@
             <button class="hud-btn" data-cam="portrait" title="Крупный скульптурный портрет (ракурс референса)">Портрет</button>
             <button class="hud-btn" data-cam="3/4" title="Камера 3/4">3/4</button>
             <button class="hud-btn" data-cam="front" title="Фронт">Front</button>
-            <button class="hud-btn" data-cam="side" title="Профиль">Side</button>
-            <button class="hud-btn" data-cam="back" title="Сзади">Back</button>
+            <button class="hud-btn" data-cam="left" title="Слева (270°)">Left</button>
+            <button class="hud-btn" data-cam="right" title="Справа (90°)">Right</button>
+            <button class="hud-btn" data-cam="back" title="Сзади (180°)">Back</button>
             <button class="hud-btn" data-cam="top" title="Сверху">Top</button>
+            <button class="hud-btn" data-cam="bottom" title="Снизу / подбородок">Низ</button>
+            <select id="camInspectSelect" class="hud-select" title="Дополнительные ракурсы 360° и макро для поиска артефактов">
+              <option value="">🔍 Макро / 360°</option>
+              <option value="macro_face">Макро: Глаза / Лицо</option>
+              <option value="macro_hair">Макро: Волосы / Чёлка</option>
+              <option value="macro_chest">Макро: Грудь / Звёзды</option>
+              <option value="front_right">45° Спереди-справа</option>
+              <option value="front_left">315° Спереди-слева</option>
+              <option value="back_right">135° Сзади-справа</option>
+              <option value="back_left">225° Сзади-слева</option>
+              <option value="macro_back_under">Сзади-снизу (под каску)</option>
+            </select>
             <span class="hud-sep"></span>
             <button class="hud-btn" id="btnToggleRotate" title="Вращение подиума (Turntable)">↻</button>
             <button class="hud-btn" id="btnToggleGrid" title="Показать/скрыть сетку пола">Grid</button>
@@ -1429,7 +1442,29 @@
   </div>
 </div>
 
+<!-- ==================== MODAL: IMAGE LIGHTBOX (ZOOM & NAV) ==================== -->
+<div class="modal-backdrop hidden" id="imgLightboxModal">
+  <div class="modal-card lightbox-card">
+    <div class="modal-head">
+      <div style="display:flex;align-items:center;gap:10px;min-width:0">
+        <h3 style="margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis" id="lightboxTitle">Просмотр карты</h3>
+        <span class="hint" id="lightboxCounter"></span>
+      </div>
+      <div style="display:flex;gap:6px;align-items:center;flex-shrink:0">
+        <button class="btn btn-sm" id="lightboxPrev" title="Предыдущее">◀</button>
+        <button class="btn btn-sm" id="lightboxNext" title="Следующее">▶</button>
+        <button class="btn btn-sm" id="lightboxZoomBtn" title="Переключить масштаб 100% / 200%">🔍 200%</button>
+        <a class="btn btn-sm" id="lightboxOpenRaw" href="#" target="_blank" style="text-decoration:none">Открыть ↗</a>
+        <button class="btn btn-sm" id="lightboxClose">✕</button>
+      </div>
+    </div>
+    <div class="lightbox-body" id="lightboxBody">
+      <img id="lightboxImg" src="" alt="preview" />
+    </div>
+  </div>
+</div>
+
 <div class="toast-wrap" id="toastWrap"></div>
-<script type="module" src="/static/app.js?v=3.7"></script>
+<script type="module" src="/static/app.js?v=3.10"></script>
 </body>
 </html>

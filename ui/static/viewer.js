@@ -1126,12 +1126,32 @@ function createScenePane(container) {
     const baseDist = 2.42 * (Math.tan((38 * Math.PI) / 360) / Math.tan((camera.fov * Math.PI) / 360));
     controls.target.set(0, 0.02, 0);
     if (preset === 'front') camera.position.set(0, 0.12, baseDist);
+    else if (preset === 'front_right') camera.position.set(baseDist * 0.70, 0.14, baseDist * 0.70);
+    else if (preset === 'side' || preset === 'right') camera.position.set(baseDist, 0.12, 0);
+    else if (preset === 'back_right') camera.position.set(baseDist * 0.70, 0.14, -baseDist * 0.70);
     else if (preset === 'back') camera.position.set(0, 0.12, -baseDist);
-    else if (preset === 'side') camera.position.set(baseDist, 0.12, 0);
+    else if (preset === 'back_left') camera.position.set(-baseDist * 0.70, 0.14, -baseDist * 0.70);
+    else if (preset === 'left') camera.position.set(-baseDist, 0.12, 0);
+    else if (preset === 'front_left') camera.position.set(-baseDist * 0.70, 0.14, baseDist * 0.70);
     else if (preset === 'top') camera.position.set(0, baseDist, 0.01);
-    else if (preset === 'portrait') {
+    else if (preset === 'bottom') {
+      controls.target.set(0, -0.05, 0);
+      camera.position.set(0, -baseDist * 0.78, baseDist * 0.52);
+    } else if (preset === 'portrait') {
       controls.target.set(0, 0.07, 0);
       camera.position.set(-baseDist * 0.52, baseDist * 0.11, baseDist * 0.66);
+    } else if (preset === 'macro_face') {
+      controls.target.set(0, 0.16, 0.05);
+      camera.position.set(0.04, 0.18, baseDist * 0.44);
+    } else if (preset === 'macro_hair') {
+      controls.target.set(0, 0.28, 0.04);
+      camera.position.set(-baseDist * 0.22, 0.34, baseDist * 0.46);
+    } else if (preset === 'macro_chest') {
+      controls.target.set(0, -0.22, 0.05);
+      camera.position.set(0, -0.18, baseDist * 0.50);
+    } else if (preset === 'macro_back_under') {
+      controls.target.set(0, 0.04, 0);
+      camera.position.set(baseDist * 0.25, -baseDist * 0.38, -baseDist * 0.72);
     } else {
       camera.position.set(baseDist * 0.66, baseDist * 0.31, baseDist * 0.82);
     }

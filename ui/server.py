@@ -1147,6 +1147,58 @@ async def library_render_preview(job_id: str):
     }
 
 
+def _render_single_inspection_sync(job_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+    from ui.preview_renderer import render_inspection_sheet
+
+    job_dir = lib.find_job_dir(job_id)
+    if not job_dir or not (job_dir / "metadata.json").is_file():
+        raise FileNotFoundError(f"Запуск '{job_id}' не найден.")
+    meta = lib.load_meta(job_dir)
+    mesh_p = lib._resolve_primary_glb(job_dir, meta)
+    if mesh_p is None or not mesh_p.is_file():
+        raise FileNotFoundError("У этого запуска нет .glb меша для 12-камерного осмотра.")
+    mode = "pbr" if meta.get("kind") == "tex" else "clay"
+    out_sheet = job_dir / "preview" / "inspection_sheet.png"
+    res = render_inspection_sheet(
+        mesh_p,
+        out_sheet,
+        mode=mode,
+        blender_path=settings.get("blender_path") or None,
+    )
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error") or "Не удалось отрендерить лист осмотра 12 камер.")
+    arts = dict(meta.get("artifacts") or {})
+    arts["inspection_sheet"] = str(out_sheet)
+    meta["artifacts"] = arts
+    lib.save_meta(job_dir, meta)
+    lib.rebuild_index(backfill_thumbs=False)
+    return {
+        "item": lib.decorate_item(meta, job_dir),
+        "elapsed_s": res.get("elapsed_s", 0.0),
+        "cameras": res.get("cameras", 12),
+    }
+
+
+@app.post("/api/library/items/{job_id}/render_inspection")
+async def library_render_inspection(job_id: str):
+    if not lib.find_job_dir(job_id):
+        raise HTTPException(404, "Запуск не найден.")
+    settings = _effective_settings(load_studio_settings())
+    try:
+        out = await asyncio.to_thread(_render_single_inspection_sync, job_id, settings)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(500, str(exc)) from exc
+    return {
+        "ok": True,
+        "item": out["item"],
+        "elapsed_s": out["elapsed_s"],
+        "cameras": out["cameras"],
+        "model": lib.find_unified_model_for_job(job_id),
+    }
+
+
 @app.post("/api/library/render_missing_thumbs")
 async def library_render_missing_thumbs(body: dict[str, Any] | None = Body(default=None)):
     global _THUMB_RENDER_RUNNING
@@ -1664,6 +1716,28 @@ def _enhance_tex_job_with_highpoly_sync(
         )
         arts["macro_comparison_sheet"] = str(cmp_sheet)
         hp_stats["macro_comparison"] = cmp_res
+
+    best_preview_glb = out_norm_glb if out_norm_glb.is_file() else (out_hp_glb if out_hp_glb.is_file() else None)
+    if best_preview_glb is not None and meta.get("thumb_source") != "viewer_snapshot":
+        from ui.preview_renderer import render_mesh_preview
+
+        eff_settings = settings or _effective_settings(load_studio_settings())
+        BROKER.publish({
+            "type": "stage",
+            "stage": "preview_render",
+            "message": "Обновление гладкого 3D PBR-превью и обложки...",
+        })
+        prev_res = render_mesh_preview(
+            best_preview_glb,
+            sheet_path=d_prev / "pbr_sheet.png",
+            thumb_path=d_prev / "thumb.png",
+            mode="pbr",
+            blender_path=eff_settings.get("blender_path") or None,
+        )
+        if prev_res.get("ok"):
+            arts["pbr_sheet"] = str(d_prev / "pbr_sheet.png")
+            arts["thumb"] = str(d_prev / "thumb.png")
+            meta["thumb_source"] = "pbr_sheet_34"
 
     meta["artifacts"] = arts
     meta["highpoly_pbr_stats"] = hp_stats

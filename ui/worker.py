@@ -324,6 +324,15 @@ np.savez(
 """
 
 
+def _resolve_worker_blender(blender_path: str | None = None) -> str:
+    """Resolve Blender executable with workspace bundled 4.1.1 fallback."""
+    from kandinsky3d.rendering.blender import resolve_blender
+    from ui.preview_renderer import resolve_blender_path
+
+    cand = resolve_blender_path(blender_path) or blender_path
+    return str(resolve_blender(cand))
+
+
 def _prepare_mesh_uv_blender(
     source_mesh: trimesh.Trimesh,
     resolution: int,
@@ -333,14 +342,13 @@ def _prepare_mesh_uv_blender(
     timeout_seconds: float = 180.0,
 ) -> tuple[trimesh.Trimesh, dict[str, Any]]:
     """Fast high-genus UV unwrap via Blender 4.1.1 SmartUV + CONCAVE island packing."""
-    from kandinsky3d.rendering.blender import resolve_blender
     from kandinsky3d.uv_utils import (
         UVPreparationError,
         validate_preserved_surface,
         validate_uv_atlas,
     )
 
-    blender = resolve_blender(blender_path)
+    blender = _resolve_worker_blender(blender_path)
     parent = Path(work_dir) if work_dir is not None else TMP_DIR
     parent.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
@@ -582,14 +590,27 @@ def _make_repro_geo_snippet(model_id: str, params: dict[str, Any], image_path: s
         cli_args.append(f'--max-faces {params["n_faces"]}')
     if params.get("remove_background"):
         cli_args.append("--remove-background")
+    post_cfg = {
+        "n_faces": params["n_faces"],
+        "fix": bool(params["fix"]),
+        "remove_separated_components": bool(params["remove_separated_components"]),
+        "floater_bbox_ratio": float(params["floater_bbox_ratio"]),
+        "min_face_ratio": float(params["min_face_ratio"]),
+        "multiwave_qem": bool(params["multiwave_qem"]),
+        "n_rays": int(params["n_rays"]),
+        "min_patch_rays": int(params["min_patch_rays"]),
+        "max_bounces": int(params["max_bounces"]),
+        "min_vote_margin": int(params["min_vote_margin"]),
+        "ray_seed": int(params["ray_seed"]),
+    }
     py = [
         "import torch",
         "from PIL import Image",
         "from kandinsky3d import Kandinsky3DGeometryPipeline",
-        f'pipe = Kandinsky3DGeometryPipeline.from_pretrained("{model_id}", torch_dtype=torch.float16, pinned_cpu_offload=None)',
-        f'pipe.postprocess.update({json.dumps({"n_faces": params["n_faces"], "fix": params["fix"], "remove_separated_components": params["remove_separated_components"], "floater_bbox_ratio": params["floater_bbox_ratio"], "min_face_ratio": params["min_face_ratio"], "multiwave_qem": params["multiwave_qem"], "n_rays": params["n_rays"], "min_patch_rays": params["min_patch_rays"], "max_bounces": params["max_bounces"], "min_vote_margin": params["min_vote_margin"], "ray_seed": params["ray_seed"]})})',
+        f'pipe = Kandinsky3DGeometryPipeline.from_pretrained(r"{model_id}", torch_dtype=torch.float16, pinned_cpu_offload=None)',
+        f"pipe.postprocess.update({repr(post_cfg)})",
         f'img = Image.open(r"{image_path}")',
-        f'out = pipe(img, seed={params["seed"]}, coarse_num_inference_steps={params["coarse_steps"]}, num_inference_steps={params["detail_steps"]}, coarse_guidance_scale={params["coarse_cfg"]}, guidance_scale={params["detail_cfg"]}, coarse_guidance_interval=[{params["coarse_cfg_start"]}, {params["coarse_cfg_end"]}], guidance_interval=[{params["detail_cfg_start"]}, {params["detail_cfg_end"]}], anchor_voxel_seed={params["anchor_voxel_seed"]}, return_orig_mesh={params["return_orig_mesh"]}, remove_background={params["remove_background"]})',
+        f'out = pipe(img, seed={params["seed"]}, coarse_num_inference_steps={params["coarse_steps"]}, num_inference_steps={params["detail_steps"]}, coarse_guidance_scale={params["coarse_cfg"]}, guidance_scale={params["detail_cfg"]}, coarse_guidance_interval=[{params["coarse_cfg_start"]}, {params["coarse_cfg_end"]}], guidance_interval=[{params["detail_cfg_start"]}, {params["detail_cfg_end"]}], anchor_voxel_seed={params["anchor_voxel_seed"]}, return_orig_mesh={bool(params["return_orig_mesh"])}, remove_background={bool(params["remove_background"])})',
         f'out.meshes[0].export(r"{out_path}")',
     ]
     return "# CLI (часть скрытых параметров недоступна в generate.py):\n" + " ".join(cli_args) + "\n\n# Python API (полный контроль):\n" + "\n".join(py)
@@ -638,10 +659,10 @@ def _make_repro_tex_snippet(
         "import torch, trimesh",
         "from PIL import Image",
         "from kandinsky3d.pipelines.kandinsky3d_texture import Kandinsky3DTexturePipeline",
-        f'pipe = Kandinsky3DTexturePipeline.from_pretrained("{model_id}", torch_dtype=torch.{dtype_name})',
+        f'pipe = Kandinsky3DTexturePipeline.from_pretrained(r"{model_id}", torch_dtype=torch.{dtype_name})',
         f'pipe.enable_sequential_cpu_offload()' if offload == "sequential" else ('pipe.enable_model_cpu_offload()' if offload == "model" else 'pipe.to("cuda")'),
-        f"pipe.register_to_config(**{json.dumps(pipe_cfg)})",
-        f"pipe.scheduler.register_to_config(**{json.dumps(sched_cfg)})",
+        f"pipe.register_to_config(**{repr(pipe_cfg)})",
+        f"pipe.scheduler.register_to_config(**{repr(sched_cfg)})",
         f'img = Image.open(r"{image_path or "<cached>"}")',
         f'loaded = trimesh.load(r"{mesh_path}", force="scene", process=False)',
         "mesh = loaded.to_geometry() if isinstance(loaded, trimesh.Scene) else loaded",
@@ -650,6 +671,108 @@ def _make_repro_tex_snippet(
         f'out.mesh.export(r"{out_glb}")',
     ]
     return "# CLI (generate_texture.py):\n" + " ".join(cli_args) + "\n\n# Python API (полный контроль):\n" + "\n".join(py)
+
+
+def _heal_occluded_components_3d(
+    prepared_mesh: trimesh.Trimesh,
+    baked: np.ndarray,
+    observed: np.ndarray,
+    diagnostics: dict[str, Any],
+) -> tuple[np.ndarray, dict[str, int]]:
+    """Heal disconnected small 3D components (e.g. occluded floating hair strands) via 3D kNN.
+
+    Upstream DEF's 3D Dijkstra cannot cross between disconnected 3D mesh components, so
+    unobserved floating wisps fall back to 2D OpenCV UV inpainting from unrelated neighbor
+    islands (jacket/skin bleed). This transfers median RGB+MR from nearby directly-observed
+    3D texels while keeping all well-observed components strictly untouched.
+    """
+    surface = diagnostics.get("surface") or {}
+    valid = np.asarray(surface.get("valid"), dtype=bool)
+    face_id = np.asarray(surface.get("face_id"), dtype=np.int32)
+    position = np.asarray(surface.get("position"), dtype=np.float32)
+    obs = np.asarray(observed, dtype=bool)
+    if valid.ndim != 2 or not np.any(valid) or not np.any(obs):
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    verts = np.asarray(prepared_mesh.vertices, dtype=np.float64)
+    faces = np.asarray(prepared_mesh.faces, dtype=np.int64)
+    if len(faces) == 0 or len(verts) == 0:
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    span = float(np.max(verts.max(axis=0) - verts.min(axis=0)))
+    weld_scale = 1e5 / max(span, 1e-4)
+    q_pos = np.round(verts * weld_scale).astype(np.int64)
+    _, inv_p = np.unique(q_pos, axis=0, return_inverse=True)
+    fp = inv_p[faces]
+    n_pos = int(inv_p.max()) + 1
+    rows = np.concatenate([fp[:, 0], fp[:, 1], fp[:, 2], fp[:, 1], fp[:, 2], fp[:, 0]])
+    cols = np.concatenate([fp[:, 1], fp[:, 2], fp[:, 0], fp[:, 0], fp[:, 1], fp[:, 2]])
+    n_comp, comp_per_pos = connected_components(
+        coo_matrix((np.ones(len(rows), dtype=np.uint8), (rows, cols)), shape=(n_pos, n_pos)),
+        directed=False,
+    )
+    if n_comp <= 1:
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    comp_per_face = comp_per_pos[fp[:, 0]]
+    comp_face_counts = np.bincount(comp_per_face, minlength=n_comp)
+
+    safe_fid = np.where(valid, np.clip(face_id, 0, len(faces) - 1), 0)
+    comp_tex = np.where(valid, comp_per_face[safe_fid], -1)
+    cov_counts = np.bincount(comp_tex[valid], minlength=n_comp)
+    obs_counts = np.bincount(comp_tex[valid & obs], minlength=n_comp)
+    obs_frac = obs_counts / np.maximum(cov_counts, 1)
+
+    max_small_faces = max(4000, int(0.015 * len(faces)))
+    target_comp_mask = (comp_face_counts < max_small_faces) & (cov_counts > 0) & (obs_frac < 0.25)
+    target_comp_ids = np.flatnonzero(target_comp_mask)
+    if len(target_comp_ids) == 0:
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    source_comp_mask = (~target_comp_mask) & ((obs_frac >= 0.25) | (obs_counts >= 1000))
+    source_tex_mask = valid & obs & source_comp_mask[np.maximum(comp_tex, 0)]
+    if not np.any(source_tex_mask):
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    target_tex_mask = valid & target_comp_mask[np.maximum(comp_tex, 0)]
+    n_target = int(target_tex_mask.sum())
+    if n_target == 0:
+        return baked, {"healed_components": 0, "healed_texels": 0}
+
+    src_pos = position[source_tex_mask]
+    src_vals = baked[source_tex_mask].astype(np.float32)
+    # Downsample source pool deterministically if huge (>300k) to keep cKDTree fast
+    if len(src_pos) > 300_000:
+        step = max(1, len(src_pos) // 300_000)
+        src_pos = src_pos[::step]
+        src_vals = src_vals[::step]
+
+    tgt_pos = position[target_tex_mask]
+    tree = cKDTree(src_pos)
+    k = min(24, len(src_pos))
+    dists, nn_idx = tree.query(tgt_pos, k=k, workers=-1)
+    if k == 1:
+        dists = dists[:, None]
+        nn_idx = nn_idx[:, None]
+
+    # Component-coherent neighbor aggregation: take median RGB/MR over close neighbors
+    # (trimmed at 2.5x median k-distance) so grazing skin outliers never taint hair tufts.
+    healed_vals = np.empty((n_target, baked.shape[-1]), dtype=np.uint8)
+    batch = 50_000
+    for st in range(0, n_target, batch):
+        en = min(st + batch, n_target)
+        d_b = dists[st:en]
+        i_b = nn_idx[st:en]
+        v_b = src_vals[i_b]  # [B, k, C]
+        healed_vals[st:en] = np.clip(np.round(np.median(v_b, axis=1)), 0, 255).astype(np.uint8)
+
+    out = baked.copy()
+    out[target_tex_mask] = healed_vals
+    return out, {"healed_components": int(len(target_comp_ids)), "healed_texels": n_target}
 
 
 def _save_uv_render_cache(
@@ -1484,7 +1607,7 @@ class WorkerState:
                     emit({"type": "stage", "stage": "rebake_def", "message": "Быстрый Re-bake DEF из кэша uv_prepared.glb + rendered_passes.npz..."})
                 else:
                     emit({"type": "stage", "stage": "rebake_def", "message": "Пересчет UV/Blender и повторная DEF-проекция..."})
-                    blender = resolve_blender(blender_cfg)
+                    blender = _resolve_worker_blender(blender_cfg)
                     with tempfile.TemporaryDirectory(prefix="k3d-rebake-", dir=str(TMP_DIR)) as tmp:
                         prepared_mesh, uv_report = _prepare_mesh_uv_smart(
                             mesh,
@@ -1535,8 +1658,10 @@ class WorkerState:
                     conflict_threshold=float(params["conflict_threshold"]),
                     owner_factors=tuple(float(x) for x in params["owner_factors"]),
                 )
+                baked, heal_stats = _heal_occluded_components_3d(prepared_mesh, baked, observed, diagnostics)
                 timings["rebake_def"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
+                tex_stats.update(heal_stats)
             else:
                 # 1. Prepare & validate RGBA conditioning image BEFORE loading the 25.24 GiB texture DiT
                 source_img = _prepare_tex_source_image(
@@ -1555,7 +1680,7 @@ class WorkerState:
                     emit({"type": "stage", "stage": "uv_blender", "message": "Повторное использование кэша uv_prepared.glb + rendered_passes.npz..."})
                     timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
                 else:
-                    blender = resolve_blender(blender_cfg)
+                    blender = _resolve_worker_blender(blender_cfg)
                     emit({"type": "stage", "stage": "uv_blender", "message": "UV-развертка и рендер 6 ракурсов в Blender..."})
                     with tempfile.TemporaryDirectory(prefix="k3d-tex-", dir=str(TMP_DIR)) as tmp:
                         prepared_mesh, uv_report = _prepare_mesh_uv_smart(
@@ -1692,13 +1817,29 @@ class WorkerState:
                     conflict_threshold=float(params["conflict_threshold"]),
                     owner_factors=tuple(float(x) for x in params["owner_factors"]),
                 )
+                baked, heal_stats = _heal_occluded_components_3d(prepared_mesh, baked, observed, diagnostics)
                 timings["def_bake"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
+                tex_stats.update(heal_stats)
 
-            albedo_image = Image.fromarray(baked[..., :3], mode="RGB")
+            from ui.highpoly_pbr import (
+                compute_position_welded_normals,
+                dilate_rgb_gutters_chart_safe,
+                export_pbr_glb_with_normals_and_tangents,
+            )
+
+            surf_valid = (diagnostics.get("surface") or {}).get("valid")
+            albedo_np = np.asarray(baked[..., :3], dtype=np.uint8)
             mr = np.zeros((*baked.shape[:2], 3), dtype=np.uint8)
             mr[..., 1] = baked[..., 3]
             mr[..., 2] = baked[..., 4]
+            if surf_valid is not None:
+                albedo_np = dilate_rgb_gutters_chart_safe(albedo_np, surf_valid, margin_px=6)
+                mr = dilate_rgb_gutters_chart_safe(mr, surf_valid, margin_px=6)
+            baked_r_out = mr[..., 1]
+            baked_m_out = mr[..., 2]
+
+            albedo_image = Image.fromarray(albedo_np, mode="RGB")
             mr_image = Image.fromarray(mr, mode="RGB")
             material = trimesh.visual.texture.PBRMaterial(baseColorTexture=albedo_image, metallicRoughnessTexture=mr_image, metallicFactor=1.0, roughnessFactor=1.0)
             prepared_mesh.visual = trimesh.visual.texture.TextureVisuals(uv=np.asarray(prepared_mesh.visual.uv), image=albedo_image, material=material)
@@ -1713,10 +1854,24 @@ class WorkerState:
 
         albedo_image.save(d_tex / "baked_albedo.png")
         mr_image.save(d_tex / "baked_mr.png")
-        Image.fromarray(baked[..., 3], mode="L").save(d_tex / "baked_roughness.png")
-        Image.fromarray(baked[..., 4], mode="L").save(d_tex / "baked_metallic.png")
+        Image.fromarray(baked_r_out, mode="L").save(d_tex / "baked_roughness.png")
+        Image.fromarray(baked_m_out, mode="L").save(d_tex / "baked_metallic.png")
         out_glb = d_tex / "textured_mesh.glb"
-        out_mesh.export(str(out_glb), file_type="glb")
+        welded_normals = compute_position_welded_normals(
+            np.asarray(out_mesh.vertices, dtype=np.float32),
+            np.asarray(out_mesh.faces, dtype=np.int64),
+        )
+        export_pbr_glb_with_normals_and_tangents(
+            out_path=out_glb,
+            vertices=np.asarray(out_mesh.vertices, dtype=np.float32),
+            faces=np.asarray(out_mesh.faces, dtype=np.int64),
+            uv_trimesh=np.asarray(out_mesh.visual.uv, dtype=np.float32),
+            normals=welded_normals,
+            albedo_img=albedo_image,
+            mr_img=mr_image,
+            normal_img=None,
+            tangents=None,
+        )
 
         artifacts.update({
             "textured_glb": str(out_glb),

@@ -192,7 +192,7 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
 
 .left-scroll {
   overflow-y: auto;
-  padding: 12px;
+  padding: 12px 12px 24px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -459,13 +459,19 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
 .hud-pill {
   pointer-events: auto;
   display: inline-flex; align-items: center; gap: 3px;
+  flex-wrap: wrap; row-gap: 2px;
   background: rgba(10, 14, 22, 0.85);
   backdrop-filter: blur(14px);
   border: 1px solid rgba(148, 163, 184, 0.28);
   border-radius: 999px;
   padding: 4px 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
 }
+.hud-pill::-webkit-scrollbar { display: none; }
+#camInspectSelect { max-width: 135px; }
 .hud-model-pill { padding: 4px 8px 4px 10px; gap: 7px; max-width: 420px; }
 .vbar-model-title {
   font-weight: 700; font-size: 12px; color: #fff;
@@ -473,8 +479,9 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
 }
 .hud-select {
   background: rgba(9, 12, 20, 0.75); border: 1px solid var(--border);
-  border-radius: 999px; padding: 2px 8px; font-size: 11px; width: auto; max-width: 165px;
+  border-radius: 999px; padding: 2px 8px; font-size: 11px; width: auto; max-width: 175px;
   color: var(--text-dim); cursor: pointer;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .hud-btn {
   background: transparent; border: 1px solid transparent;
@@ -639,8 +646,13 @@ button, input, select, textarea { font-family: inherit; font-size: 12px; color: 
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
   padding: 0 10px; border-bottom: 1px solid var(--border);
   background: rgba(10, 13, 21, 0.92);
+  min-width: 0;
 }
-.drawer-tab-list { display: flex; gap: 2px; height: 100%; }
+.drawer-tab-list {
+  display: flex; gap: 2px; height: 100%;
+  min-width: 0; overflow-x: auto; scrollbar-width: none; flex-shrink: 0;
+}
+.drawer-tab-list::-webkit-scrollbar { display: none; }
 .drawer-tab {
   background: transparent; border: 0; border-bottom: 2px solid transparent;
   color: var(--text-dim); padding: 0 10px; cursor: pointer; font-weight: 600; font-size: 11px;
@@ -1033,6 +1045,31 @@ details.sec[open] > summary { border-bottom: 1px solid var(--border); }
 #libEditModal {
   z-index: 115;
 }
+#imgLightboxModal {
+  z-index: 125;
+}
+.lightbox-card {
+  width: min(94vw, 1520px); height: min(90vh, 960px);
+  padding: 0; overflow: hidden; display: flex; flex-direction: column;
+}
+.lightbox-body {
+  flex: 1; overflow: auto; background: #070a10;
+  display: flex; align-items: center; justify-content: center; padding: 12px;
+}
+.lightbox-body img {
+  max-width: 100%; max-height: 100%; object-fit: contain;
+  border-radius: 6px; cursor: zoom-in; transition: transform 0.14s ease;
+}
+.lightbox-body.zoomed {
+  display: block;
+}
+.lightbox-body.zoomed img {
+  max-width: none; max-height: none; width: 200%; height: auto; cursor: zoom-out;
+}
+.preview-toolbar {
+  grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between;
+  gap: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--border);
+}
 .modal-card {
   width: min(460px, 94vw); background: var(--bg-panel); border: 1px solid var(--border-hi);
   border-radius: 14px; padding: 16px 18px; box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
@@ -1072,6 +1109,9 @@ details.sec[open] > summary { border-bottom: 1px solid var(--border); }
 @media (max-width: 1420px) {
   .studio-layout { grid-template-columns: 56px 332px minmax(0, 1fr) 294px; }
   .tele-ram { display: none; }
+}
+@media (max-width: 1360px) {
+  .drawer-live-hint { display: none; }
 }
 @media (max-width: 1180px) {
   .telemetry { display: none; }

@@ -157,6 +157,73 @@ class TestHighPolyPbrMath(unittest.TestCase):
         self.assertEqual(r2["high_faces"], len(high.faces))
         self.assertEqual(r2["stretched_uv_faces"], 0)
 
+    def test_adaptive_surface_kdtree_eliminates_large_triangle_centroid_misses(self) -> None:
+        """Large eyeball/jacket triangle adjacent to dense dark micro-triangles must keep white UV."""
+        from ui.highpoly_pbr import _build_adaptive_triangle_surface_kdtree, transfer_pbr_to_highpoly_mesh
+
+        # Large white UV triangle covering [0, 1] x [0, 1] on z=0
+        verts = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+        faces = [[0, 1, 2]]
+        uvs = [[0.15, 0.15], [0.45, 0.15], [0.15, 0.45]]  # maps to WHITE region of albedo
+
+        # 60 tiny black-UV micro-triangles clustered near (0.05, 0.05) — far closer by centroid than (0.33, 0.33)
+        for idx in range(60):
+            x = 0.01 + (idx % 10) * 0.004
+            y = 0.01 + (idx // 10) * 0.004
+            b = len(verts)
+            verts.extend([[x, y, 0.002], [x + 0.003, y, 0.002], [x, y + 0.003, 0.002]])
+            faces.append([b, b + 1, b + 2])
+            uvs.extend([[0.75, 0.75], [0.85, 0.75], [0.75, 0.85]])  # maps to BLACK region of albedo
+
+        low = trimesh.Trimesh(vertices=np.asarray(verts, np.float32), faces=np.asarray(faces, np.int64), process=False)
+        alb_arr = np.zeros((128, 128, 3), dtype=np.uint8)
+        alb_arr[64:, :64] = 250  # lower UV V in [0, 0.5] -> image rows [64, 128] = WHITE
+        mr_arr = np.full((128, 128, 3), 128, dtype=np.uint8)
+        alb_img = Image.fromarray(alb_arr, mode="RGB")
+        mr_img = Image.fromarray(mr_arr, mode="RGB")
+        mat = trimesh.visual.texture.PBRMaterial(baseColorTexture=alb_img, metallicRoughnessTexture=mr_img)
+        low.visual = trimesh.visual.texture.TextureVisuals(uv=np.asarray(uvs, np.float32), image=alb_img, material=mat)
+
+        # High-poly query triangle lying inside the huge white triangle near the micro-cluster
+        high = trimesh.Trimesh(
+            vertices=np.asarray([[0.06, 0.06, 0.0], [0.09, 0.06, 0.0], [0.06, 0.09, 0.0]], np.float32),
+            faces=np.asarray([[0, 1, 2]], np.int64),
+            process=False,
+        )
+
+        # Sanity: adaptive surface tree must place samples far closer to (0.06, 0.06) than centroid (0.33, 0.33)
+        tree, sample_fids, _ = _build_adaptive_triangle_surface_kdtree(low.vertices, low.faces)
+        _, s_idx = tree.query(np.asarray([[0.06, 0.06, 0.0]], np.float32), k=6)
+        self.assertIn(0, sample_fids[s_idx[0]].tolist())
+
+        low_p = self.tmp_dir / "adapt_low.glb"
+        high_p = self.tmp_dir / "adapt_high.glb"
+        alb_p = self.tmp_dir / "adapt_alb.png"
+        mr_p = self.tmp_dir / "adapt_mr.png"
+        hp_glb = self.tmp_dir / "adapt_out.glb"
+        low.export(str(low_p))
+        high.export(str(high_p))
+        alb_img.save(alb_p)
+        mr_img.save(mr_p)
+
+        res = transfer_pbr_to_highpoly_mesh(
+            high_mesh_path=high_p,
+            low_tex_glb_path=low_p,
+            albedo_path=alb_p,
+            mr_path=mr_p,
+            out_glb_path=hp_glb,
+            uv_resolution=128,
+            max_uv_edge_threshold=0.5,
+        )
+        self.assertGreater(res["adaptive_kdtree_points"], len(low.faces))
+        loaded = trimesh.load(str(hp_glb), force="scene", process=False)
+        out_m = loaded.to_geometry() if isinstance(loaded, trimesh.Scene) else loaded
+        uv_out = np.asarray(out_m.visual.uv, np.float32)
+        px = np.clip(np.rint(uv_out[:, 0] * 127).astype(int), 0, 127)
+        py = np.clip(np.rint((1.0 - uv_out[:, 1]) * 127).astype(int), 0, 127)
+        # All 3 high-poly vertices on the huge triangle must sample WHITE (>200), zero BLACK eyelid misses!
+        self.assertTrue(np.all(alb_arr[py, px].mean(axis=1) > 200.0))
+
 
 if __name__ == "__main__":
     unittest.main()

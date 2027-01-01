@@ -657,6 +657,115 @@ def dilate_normal_map_gutters_chart_safe(
     return out, chart_map
 
 
+def dilate_rgb_gutters_chart_safe(
+    img_rgb: np.ndarray,
+    valid_mask: np.ndarray,
+    face_id_img: np.ndarray | None = None,
+    chart_per_face: np.ndarray | None = None,
+    margin_px: int = 6,
+) -> np.ndarray:
+    """Fill uncovered UV gutter texels within `margin_px` from the nearest valid texel.
+
+    Uses `cv2.distanceTransformWithLabels` (Voronoi) so bilinear texture filtering across
+    UV chart boundaries never bleeds black `(0,0,0)` background pixels onto seams.
+    """
+    out = np.asarray(img_rgb).copy()
+    vm = np.asarray(valid_mask, dtype=bool)
+    if out.shape[:2] != vm.shape[:2] or not np.any(vm) or np.all(vm):
+        return out
+
+    inv_mask = (~vm).astype(np.uint8)
+    dist, labels = cv2.distanceTransformWithLabels(
+        inv_mask, cv2.DIST_L2, 5, labelType=cv2.DIST_LABEL_PIXEL
+    )
+    src_y, src_x = np.nonzero(vm)
+    if len(src_y) == 0:
+        return out
+
+    within = (inv_mask > 0) & (dist <= float(margin_px)) & (labels > 0) & (labels <= len(src_y))
+    lbl_idx = labels[within] - 1
+    out[within] = out[src_y[lbl_idx], src_x[lbl_idx]]
+    return out
+
+
+def _build_adaptive_triangle_surface_kdtree(
+    v_low: np.ndarray,
+    f_low: np.ndarray,
+    *,
+    max_total_points: int = 900_000,
+    max_subdiv: int = 48,
+) -> tuple[cKDTree, np.ndarray, float]:
+    """Build a cKDTree over adaptive triangle surface samples (not just centroids).
+
+    On QEM-simplified meshes where edge lengths vary >200x (e.g. large eyeball/jacket
+    triangles adjacent to dense eyelid/star-bevel micro-triangles), centroid-only trees
+    cause high-poly vertices to miss their true large triangle. Adaptive subdivision
+    guarantees uniform spatial coverage over large triangles while keeping build <0.5s.
+    """
+    verts = np.asarray(v_low, dtype=np.float32)
+    faces = np.asarray(f_low, dtype=np.int64)
+    bbox_diag = float(np.linalg.norm(verts.max(axis=0) - verts.min(axis=0)))
+    bbox_diag = max(bbox_diag, 1e-6)
+
+    v0 = verts[faces[:, 0]]
+    v1 = verts[faces[:, 1]]
+    v2 = verts[faces[:, 2]]
+    e0 = np.linalg.norm(v1 - v0, axis=1)
+    e1 = np.linalg.norm(v2 - v1, axis=1)
+    e2 = np.linalg.norm(v0 - v2, axis=1)
+    max_e = np.maximum(np.maximum(e0, e1), e2)
+
+    h = max(float(np.median(max_e)) * 1.6, 0.0035 * bbox_diag)
+    m = np.clip(np.ceil(max_e / max(h, 1e-8)).astype(np.int32), 1, max_subdiv)
+
+    # Bound total indexed sample count to keep cKDTree fast & memory-light
+    def _est_points(deg: np.ndarray) -> int:
+        # m == 1 -> 1 point; m >= 2 -> (m + 1)(m + 2) // 2 lattice points
+        return int(np.where(deg == 1, 1, ((deg.astype(np.int64) + 1) * (deg.astype(np.int64) + 2)) // 2).sum())
+
+    est = _est_points(m)
+    if est > max_total_points:
+        scale = math.sqrt(est / float(max_total_points)) * 1.05
+        h *= scale
+        m = np.clip(np.ceil(max_e / max(h, 1e-8)).astype(np.int32), 1, max_subdiv)
+        for _ in range(4):
+            if _est_points(m) <= int(max_total_points * 1.15):
+                break
+            h *= 1.25
+            m = np.clip(np.ceil(max_e / max(h, 1e-8)).astype(np.int32), 1, max_subdiv)
+
+    pts_chunks: list[np.ndarray] = []
+    fids_chunks: list[np.ndarray] = []
+
+    m1_idx = np.flatnonzero(m == 1)
+    if len(m1_idx) > 0:
+        c1 = (v0[m1_idx] + v1[m1_idx] + v2[m1_idx]) * (1.0 / 3.0)
+        pts_chunks.append(c1.astype(np.float32))
+        fids_chunks.append(m1_idx.astype(np.int64))
+
+    for deg in np.unique(m[m >= 2]):
+        d = int(deg)
+        f_idx = np.flatnonzero(m == d)
+        bary_list = []
+        for i in range(d + 1):
+            for j in range(d + 1 - i):
+                k = d - i - j
+                bary_list.append((i / float(d), j / float(d), k / float(d)))
+        bary = np.asarray(bary_list, dtype=np.float32)  # [S, 3]
+        pts = (
+            bary[None, :, 0:1] * v0[f_idx][:, None, :]
+            + bary[None, :, 1:2] * v1[f_idx][:, None, :]
+            + bary[None, :, 2:3] * v2[f_idx][:, None, :]
+        ).reshape(-1, 3)
+        fids = np.repeat(f_idx, len(bary)).astype(np.int64)
+        pts_chunks.append(pts.astype(np.float32))
+        fids_chunks.append(fids)
+
+    all_pts = np.concatenate(pts_chunks, axis=0)
+    all_fids = np.concatenate(fids_chunks, axis=0)
+    return cKDTree(all_pts), all_fids, bbox_diag
+
+
 # ==================== METHOD 1: HIGH-TO-LOW 4K TANGENT NORMAL MAP BAKER ====================
 
 def bake_high_to_low_normal_map(
@@ -940,7 +1049,8 @@ def transfer_pbr_to_highpoly_mesh(
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats()
 
-    # Build fast Voronoi chart-ownership map in UV space (gutter margin 4px) to validate gutter extrapolation!
+    # Build fast Voronoi chart-ownership map in UV space (gutter margin 4px) to validate gutter extrapolation
+    # and dilate albedo/MR textures into chart-safe gutters so seams never sample black (0,0,0)!
     t0 = time.perf_counter()
     surf_low, _ = fast_rasterize_uv_surface(uv_low, f_low, v_low, compute_position_welded_normals(v_low, f_low), res, device)
     chart_uv_map = np.full((res, res), -1, dtype=np.int32)
@@ -953,17 +1063,26 @@ def transfer_pbr_to_highpoly_mesh(
         w_gut = (inv_vm > 0) & (dist_g <= 4.0) & (lbl_g > 0) & (lbl_g <= len(sy))
         li = lbl_g[w_gut] - 1
         chart_uv_map[w_gut] = chart_uv_map[sy[li], sx[li]]
+        w_dil = (inv_vm > 0) & (dist_g <= 6.0) & (lbl_g > 0) & (lbl_g <= len(sy))
+        li_dil = lbl_g[w_dil] - 1
+        alb_np = np.asarray(albedo_img, dtype=np.uint8).copy()
+        mr_np = np.asarray(mr_img, dtype=np.uint8).copy()
+        alb_np[w_dil] = alb_np[sy[li_dil], sx[li_dil]]
+        mr_np[w_dil] = mr_np[sy[li_dil], sx[li_dil]]
+        albedo_img = Image.fromarray(alb_np, mode="RGB")
+        mr_img = Image.fromarray(mr_np, mode="RGB")
     del surf_low, dist_g, lbl_g
     timings["chart_gutter_map"] = round(time.perf_counter() - t0, 3)
 
-    # 1. Build cKDTree on low_mesh centroids & project all 750k high-poly vertices
+    # 1. Build adaptive surface-sample cKDTree on low_mesh & project all high-poly vertices
+    # (prevents large eyeball/jacket/bottom-cut triangles from being skipped in favor of dense micro-triangles!)
     t0 = time.perf_counter()
-    c_low = (v_low[f_low[:, 0]] + v_low[f_low[:, 1]] + v_low[f_low[:, 2]]) * (1.0 / 3.0)
-    tree = cKDTree(c_low)
-    kv = min(int(k_vertex_candidates), len(f_low))
-    _, cand_v = tree.query(v_high, k=kv, workers=-1)
-    if cand_v.ndim == 1:
-        cand_v = cand_v[:, None]
+    tree, sample_face_ids, bbox_diag = _build_adaptive_triangle_surface_kdtree(v_low, f_low)
+    kv = min(max(int(k_vertex_candidates), 24), len(sample_face_ids))
+    _, s_idx_v = tree.query(v_high, k=kv, workers=-1)
+    if s_idx_v.ndim == 1:
+        s_idx_v = s_idx_v[:, None]
+    cand_v = sample_face_ids[s_idx_v]
     timings["kdtree_vertices"] = round(time.perf_counter() - t0, 3)
 
     t0 = time.perf_counter()
@@ -974,43 +1093,76 @@ def transfer_pbr_to_highpoly_mesh(
     chart_low_t = torch.as_tensor(chart_low, device=device, dtype=torch.int32)
     chart_uv_map_t = torch.as_tensor(chart_uv_map, device=device, dtype=torch.int32)
 
-    uv_high_v = np.empty((len(v_high), 2), dtype=np.float32)
-    chart_high_v = np.empty(len(v_high), dtype=np.int32)
+    normal_pen_w = (0.0022 * bbox_diag) ** 2
+    retry_dist_thr = 0.0035 * bbox_diag
 
-    batch_size = 300_000
-    with torch.no_grad():
-        for start in range(0, len(v_high), batch_size):
-            end = min(start + batch_size, len(v_high))
-            p_b = torch.as_tensor(v_high[start:end], device=device, dtype=torch.float32)
-            nv_b = torch.as_tensor(nv_high[start:end], device=device, dtype=torch.float32)
-            cf_b = torch.as_tensor(cand_v[start:end], device=device, dtype=torch.int64)
+    def _project_vertices_subset(indices: np.ndarray, cand_faces: np.ndarray, batch_sz: int = 250_000):
+        out_uv = np.empty((len(indices), 2), dtype=np.float32)
+        out_ch = np.empty(len(indices), dtype=np.int32)
+        out_d = np.empty(len(indices), dtype=np.float32)
+        with torch.no_grad():
+            for start in range(0, len(indices), batch_sz):
+                end = min(start + batch_sz, len(indices))
+                sub_idx = indices[start:end]
+                p_b = torch.as_tensor(v_high[sub_idx], device=device, dtype=torch.float32)
+                nv_b = torch.as_tensor(nv_high[sub_idx], device=device, dtype=torch.float32)
+                cf_b = torch.as_tensor(cand_faces[start:end], device=device, dtype=torch.int64)
 
-            tri_idx = f_low_t[cf_b]
-            ta = v_low_t[tri_idx[:, :, 0]]
-            tb = v_low_t[tri_idx[:, :, 1]]
-            tc = v_low_t[tri_idx[:, :, 2]]
+                tri_idx = f_low_t[cf_b]
+                ta = v_low_t[tri_idx[:, :, 0]]
+                tb = v_low_t[tri_idx[:, :, 1]]
+                tc = v_low_t[tri_idx[:, :, 2]]
 
-            closest, bary = closest_point_on_triangles_torch(p_b[:, None, :], ta, tb, tc)
-            dist2 = ((p_b[:, None, :] - closest) ** 2).sum(dim=-1)
+                closest, bary = closest_point_on_triangles_torch(p_b[:, None, :], ta, tb, tc)
+                dist2 = ((p_b[:, None, :] - closest) ** 2).sum(dim=-1)
 
-            nfl = nf_low_t[cf_b]
-            cos_align = (nfl * nv_b[:, None, :]).sum(dim=-1)
-            compat = cos_align >= 0.05
-            has_c = compat.any(dim=1, keepdim=True)
-            score = torch.where(compat | (~has_c), dist2, torch.full_like(dist2, float("inf")))
-            best_k = torch.argmin(score, dim=1)
-            rows = torch.arange(len(p_b), device=device)
-            best_f = cf_b[rows, best_k]
-            best_w = bary[rows, best_k]
+                nfl = nf_low_t[cf_b]
+                cos_align = (nfl * nv_b[:, None, :]).sum(dim=-1)
+                compat_a = cos_align >= 0.22
+                has_a = compat_a.any(dim=1, keepdim=True)
+                compat_b = cos_align >= -0.05
+                has_b = compat_b.any(dim=1, keepdim=True)
+                active_compat = torch.where(has_a, compat_a, torch.where(has_b, compat_b, torch.ones_like(compat_a)))
 
-            bf_v = f_low_t[best_f]
-            uv_interp = (
-                uv_low_t[bf_v[:, 0]] * best_w[:, 0:1]
-                + uv_low_t[bf_v[:, 1]] * best_w[:, 1:2]
-                + uv_low_t[bf_v[:, 2]] * best_w[:, 2:3]
-            )
-            uv_high_v[start:end] = torch.clamp(uv_interp, 0.0, 1.0).cpu().numpy()
-            chart_high_v[start:end] = chart_low_t[best_f].cpu().numpy()
+                normal_penalty = normal_pen_w * ((1.0 - torch.clamp(cos_align, 0.0, 1.0)) ** 2)
+                score = torch.where(active_compat, dist2 + normal_penalty, torch.full_like(dist2, float("inf")))
+                best_k = torch.argmin(score, dim=1)
+                rows = torch.arange(len(p_b), device=device)
+                best_f = cf_b[rows, best_k]
+                best_w = bary[rows, best_k]
+                best_d2 = dist2[rows, best_k]
+
+                bf_v = f_low_t[best_f]
+                uv_interp = (
+                    uv_low_t[bf_v[:, 0]] * best_w[:, 0:1]
+                    + uv_low_t[bf_v[:, 1]] * best_w[:, 1:2]
+                    + uv_low_t[bf_v[:, 2]] * best_w[:, 2:3]
+                )
+                out_uv[start:end] = torch.clamp(uv_interp, 0.0, 1.0).cpu().numpy()
+                out_ch[start:end] = chart_low_t[best_f].cpu().numpy()
+                out_d[start:end] = torch.sqrt(torch.clamp(best_d2, min=0.0)).cpu().numpy()
+        return out_uv, out_ch, out_d
+
+    all_v_idx = np.arange(len(v_high), dtype=np.int64)
+    uv_high_v, chart_high_v, dist_high_v = _project_vertices_subset(all_v_idx, cand_v, batch_sz=250_000)
+
+    # Tier-2 retry with k=96 for any vertex far from its Tier-1 candidate (large triangles / deep creases)
+    retry_mask = dist_high_v > retry_dist_thr
+    retry_count = int(retry_mask.sum())
+    if retry_count > 0:
+        r_idx = all_v_idx[retry_mask]
+        kr = min(96, len(sample_face_ids))
+        _, s_idx_r = tree.query(v_high[r_idx], k=kr, workers=-1)
+        if s_idx_r.ndim == 1:
+            s_idx_r = s_idx_r[:, None]
+        cand_r = sample_face_ids[s_idx_r]
+        r_uv, r_ch, r_d = _project_vertices_subset(r_idx, cand_r, batch_sz=100_000)
+        improved = r_d < dist_high_v[r_idx]
+        if np.any(improved):
+            imp_idx = r_idx[improved]
+            uv_high_v[imp_idx] = r_uv[improved]
+            chart_high_v[imp_idx] = r_ch[improved]
+            dist_high_v[imp_idx] = r_d[improved]
 
     # 2. Detect seam-straddling faces & re-project onto single winning UV chart C* in safe batches
     c0, c1, c2 = chart_high_v[f_high[:, 0]], chart_high_v[f_high[:, 1]], chart_high_v[f_high[:, 2]]
@@ -1029,17 +1181,18 @@ def transfer_pbr_to_highpoly_mesh(
         sf_all = f_high[seam_face_indices]
         c_seam_all = (v_high[sf_all[:, 0]] + v_high[sf_all[:, 1]] + v_high[sf_all[:, 2]]) * (1.0 / 3.0)
         nf_seam_all = nf_high[seam_face_indices]
-        k_s = min(int(k_seam_candidates), len(f_low))
-        _, cand_s_all = tree.query(c_seam_all, k=k_s, workers=-1)
-        if cand_s_all.ndim == 1:
-            cand_s_all = cand_s_all[:, None]
+        k_s = min(max(int(k_seam_candidates), 64), len(sample_face_ids))
+        _, s_idx_s = tree.query(c_seam_all, k=k_s, workers=-1)
+        if s_idx_s.ndim == 1:
+            s_idx_s = s_idx_s[:, None]
+        cand_s_all = sample_face_ids[s_idx_s]
 
         seam_uvs_np = np.empty((n_seam_faces, 3, 2), dtype=np.float32)
         seam_charts_np = np.empty(n_seam_faces, dtype=np.int32)
-        max_gutter_shift = 1.5 / float(res)
+        max_gutter_shift = 2.0 / float(res)
         f_eps = torch.finfo(torch.float32).eps
 
-        seam_batch = 100_000
+        seam_batch = 80_000
         with torch.no_grad():
             for sb_start in range(0, n_seam_faces, seam_batch):
                 sb_end = min(sb_start + seam_batch, n_seam_faces)
@@ -1058,9 +1211,13 @@ def transfer_pbr_to_highpoly_mesh(
                 closest_c, _ = closest_point_on_triangles_torch(cs_t[:, None, :], ta_s, tb_s, tc_s)
                 dist2_c = ((cs_t[:, None, :] - closest_c) ** 2).sum(dim=-1)
                 cos_c = (nf_low_t[cfs_t] * nfs_t[:, None, :]).sum(dim=-1)
-                compat_c = cos_c >= 0.05
-                has_cc = compat_c.any(dim=1, keepdim=True)
-                score_c = torch.where(compat_c | (~has_cc), dist2_c, torch.full_like(dist2_c, float("inf")))
+                compat_ca = cos_c >= 0.20
+                has_cca = compat_ca.any(dim=1, keepdim=True)
+                compat_cb = cos_c >= -0.05
+                has_ccb = compat_cb.any(dim=1, keepdim=True)
+                compat_c = torch.where(has_cca, compat_ca, torch.where(has_ccb, compat_cb, torch.ones_like(compat_ca)))
+                npen_c = normal_pen_w * ((1.0 - torch.clamp(cos_c, 0.0, 1.0)) ** 2)
+                score_c = torch.where(compat_c, dist2_c + npen_c, torch.full_like(dist2_c, float("inf")))
                 win_k = torch.argmin(score_c, dim=1)
                 win_face = cfs_t[rows_s, win_k]
                 win_chart = chart_low_t[win_face]
@@ -1112,7 +1269,7 @@ def transfer_pbr_to_highpoly_mesh(
                     safe_ext = owner == win_chart
                     chunk_uvs[:, corner, :] = torch.where(safe_ext[:, None], uv_cand, torch.clamp(uv_base, 0.0, 1.0))
 
-                # Non-collapsing single-triangle affine projection if any seam triangle remained wide
+                # Unconstrained affine tangent-plane fallback on win_face for any remaining wide seam triangle
                 se01 = torch.linalg.norm(chunk_uvs[:, 0] - chunk_uvs[:, 1], dim=-1)
                 se12 = torch.linalg.norm(chunk_uvs[:, 1] - chunk_uvs[:, 2], dim=-1)
                 se20 = torch.linalg.norm(chunk_uvs[:, 2] - chunk_uvs[:, 0], dim=-1)
@@ -1121,18 +1278,37 @@ def transfer_pbr_to_highpoly_mesh(
                     single_face_fallback_count += int(still_wide.sum().item())
                     sw_idx = torch.nonzero(still_wide, as_tuple=True)[0]
                     wf = win_face[sw_idx]
+                    wc_id = win_chart[sw_idx]
                     wf_v = f_low_t[wf]
                     wa, wb, wc = v_low_t[wf_v[:, 0]], v_low_t[wf_v[:, 1]], v_low_t[wf_v[:, 2]]
                     wuva, wuvb, wuvc = uv_low_t[wf_v[:, 0]], uv_low_t[wf_v[:, 1]], uv_low_t[wf_v[:, 2]]
+                    we1, we2 = wb - wa, wc - wa
+                    wduv1, wduv2 = wuvb - wuva, wuvc - wuva
+                    wg11 = (we1 * we1).sum(dim=-1)
+                    wg12 = (we1 * we2).sum(dim=-1)
+                    wg22 = (we2 * we2).sum(dim=-1)
+                    wdet = wg11 * wg22 - wg12 * wg12
+                    wvalid = wdet > (32.0 * f_eps * wg11 * wg22)
+                    wsafe = torch.where(wvalid, wdet, torch.ones_like(wdet))
                     for corner in range(3):
                         p_sw = torch.as_tensor(v_high[sf[:, corner]], device=device, dtype=torch.float32)[sw_idx]
-                        _, bw_sw = closest_point_on_triangles_torch(p_sw[:, None, :], wa[:, None, :], wb[:, None, :], wc[:, None, :])
+                        cl_sw, bw_sw = closest_point_on_triangles_torch(p_sw[:, None, :], wa[:, None, :], wb[:, None, :], wc[:, None, :])
+                        cl_sw = cl_sw[:, 0, :]
                         bw_sw = bw_sw[:, 0, :]
-                        chunk_uvs[sw_idx, corner, :] = torch.clamp(
-                            wuva * bw_sw[:, 0:1] + wuvb * bw_sw[:, 1:2] + wuvc * bw_sw[:, 2:3],
-                            0.0,
-                            1.0,
-                        )
+                        uv_b = wuva * bw_sw[:, 0:1] + wuvb * bw_sw[:, 1:2] + wuvc * bw_sw[:, 2:3]
+                        res_sw = p_sw - cl_sw
+                        wr1 = (res_sw * we1).sum(dim=-1)
+                        wr2 = (res_sw * we2).sum(dim=-1)
+                        walpha = torch.where(wvalid, (wg22 * wr1 - wg12 * wr2) / wsafe, torch.zeros_like(wr1))
+                        wbeta = torch.where(wvalid, (wg11 * wr2 - wg12 * wr1) / wsafe, torch.zeros_like(wr2))
+                        wduv = walpha[:, None] * wduv1 + wbeta[:, None] * wduv2
+                        wnrm = torch.linalg.norm(wduv, dim=-1, keepdim=True)
+                        wsc = torch.clamp(max_gutter_shift / torch.clamp(wnrm, min=1e-12), max=1.0)
+                        wuv_cand = torch.clamp(uv_b + wduv * wsc, 0.0, 1.0)
+                        wpx = torch.clamp(torch.round(wuv_cand[:, 0] * res - 0.5).to(torch.int64), 0, res - 1)
+                        wpy = torch.clamp(torch.round((1.0 - wuv_cand[:, 1]) * res - 0.5).to(torch.int64), 0, res - 1)
+                        wown = chart_uv_map_t[wpy, wpx] == wc_id
+                        chunk_uvs[sw_idx, corner, :] = torch.where(wown[:, None], wuv_cand, torch.clamp(uv_b, 0.0, 1.0))
 
                 seam_uvs_np[sb_start:sb_end] = chunk_uvs.cpu().numpy()
                 seam_charts_np[sb_start:sb_end] = win_chart.cpu().numpy()
@@ -1218,11 +1394,16 @@ def transfer_pbr_to_highpoly_mesh(
         "high_vertices_after_split": int(len(all_v)),
         "seam_faces_reprojected": n_seam_faces,
         "seam_faces_pct": round(100.0 * n_seam_faces / max(len(f_high), 1), 2),
+        "vertex_retry_count": retry_count,
+        "adaptive_kdtree_points": int(len(sample_face_ids)),
         "single_face_fallback_count": single_face_fallback_count,
         "stretched_uv_faces": stretched_faces,
         "degenerate_uv_faces": degenerate_uv_faces,
         "max_uv_edge_length": round(final_max_uv_edge, 5),
         "max_uv_edge_px": round(final_max_uv_edge * res, 2),
+        "mean_projection_dist": round(float(dist_high_v.mean()), 6),
+        "projection_dist_p99": round(float(np.percentile(dist_high_v, 99)), 6),
+        "max_projection_dist": round(float(dist_high_v.max()), 6),
         "glb_path": str(out_glb_path),
         "glb_size_mb": glb_mb,
     }

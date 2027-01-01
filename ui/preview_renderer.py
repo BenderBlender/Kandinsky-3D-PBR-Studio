@@ -363,6 +363,283 @@ def render_mesh_preview(
 render_preview_sheet = render_mesh_preview
 
 
+_BLENDER_INSPECTION_SCRIPT = r"""
+import math
+import os
+import sys
+import bpy
+from mathutils import Vector
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+mesh_path = argv[0]
+out_dir = argv[1]
+mode = argv[2]
+tile_size = int(argv[3])
+samples = int(argv[4])
+temp_dir = argv[5]
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+try:
+    bpy.context.preferences.filepaths.temporary_directory = temp_dir
+except Exception:
+    pass
+
+ext = os.path.splitext(mesh_path)[1].lower()
+if ext in (".glb", ".gltf"):
+    bpy.ops.import_scene.gltf(filepath=mesh_path)
+elif ext == ".obj":
+    bpy.ops.wm.obj_import(filepath=mesh_path)
+elif ext == ".ply":
+    bpy.ops.wm.ply_import(filepath=mesh_path)
+elif ext == ".stl":
+    bpy.ops.wm.stl_import(filepath=mesh_path)
+else:
+    raise RuntimeError(f"Unsupported mesh extension for Blender inspection: {ext}")
+
+objs = [o for o in bpy.context.scene.objects if o.type == "MESH"]
+if not objs:
+    raise RuntimeError("No mesh objects found in scene")
+
+bpy.context.view_layer.update()
+corners = [o.matrix_world @ Vector(c) for o in objs for c in o.bound_box]
+lo = Vector([min(c[i] for c in corners) for i in range(3)])
+hi = Vector([max(c[i] for c in corners) for i in range(3)])
+center = (lo + hi) * 0.5
+size = max(hi.x - lo.x, hi.y - lo.y, hi.z - lo.z, 1e-6)
+scale = 1.6 / size
+
+clay_mat = None
+if mode == "clay":
+    clay_mat = bpy.data.materials.new("K3DClay")
+    clay_mat.use_nodes = True
+    bsdf = clay_mat.node_tree.nodes.get("Principled BSDF")
+    if bsdf:
+        bsdf.inputs["Base Color"].default_value = (0.72, 0.75, 0.80, 1.0)
+        bsdf.inputs["Roughness"].default_value = 0.42
+        bsdf.inputs["Metallic"].default_value = 0.08
+
+parent = bpy.data.objects.new("K3DInspRoot", None)
+bpy.context.scene.collection.objects.link(parent)
+for o in objs:
+    if o.parent is None:
+        o.parent = parent
+    if mode == "clay" and clay_mat is not None:
+        o.data.materials.clear()
+        o.data.materials.append(clay_mat)
+    elif len(o.data.materials) == 0:
+        fallback_mat = bpy.data.materials.new("K3DDefault")
+        fallback_mat.use_nodes = True
+        bsdf = fallback_mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf:
+            bsdf.inputs["Base Color"].default_value = (0.72, 0.75, 0.80, 1.0)
+            bsdf.inputs["Roughness"].default_value = 0.45
+        o.data.materials.append(fallback_mat)
+    n_poly = len(o.data.polygons)
+    if n_poly > 0:
+        try:
+            o.data.polygons.foreach_set("use_smooth", [True] * n_poly)
+        except Exception:
+            pass
+
+parent.scale = Vector((scale, scale, scale))
+parent.location = -center * scale
+bpy.context.view_layer.update()
+
+scene = bpy.context.scene
+scene.render.engine = "CYCLES"
+scene.cycles.device = "CPU"
+scene.cycles.samples = samples
+scene.cycles.use_denoising = False
+scene.render.resolution_x = tile_size
+scene.render.resolution_y = tile_size
+scene.render.resolution_percentage = 100
+scene.render.image_settings.file_format = "PNG"
+
+scene.world = bpy.data.worlds.new("K3DInspWorld")
+scene.world.use_nodes = True
+bg = scene.world.node_tree.nodes.get("Background")
+if bg:
+    bg.inputs["Color"].default_value = (0.10, 0.12, 0.16, 1.0)
+    bg.inputs["Strength"].default_value = 1.05
+
+for name, loc, energy, color in [
+    ("Key", (3.2, -3.5, 2.9), 410.0, (1.0, 0.98, 0.94)),
+    ("Fill", (-3.5, -2.1, 1.3), 175.0, (0.76, 0.87, 1.0)),
+    ("Rim", (0.4, 3.8, 2.6), 255.0, (0.78, 0.91, 1.0)),
+    ("Under", (0.0, -2.8, -2.4), 150.0, (0.90, 0.93, 1.0)),
+]:
+    ld = bpy.data.lights.new(name, "AREA")
+    ld.energy = energy
+    ld.color = color
+    ld.size = 2.7
+    lo_obj = bpy.data.objects.new(name, ld)
+    lo_obj.location = Vector(loc)
+    lo_obj.rotation_euler = (-lo_obj.location).to_track_quat("-Z", "Y").to_euler()
+    scene.collection.objects.link(lo_obj)
+
+cam_d = bpy.data.cameras.new("K3DInspCam")
+cam = bpy.data.objects.new("K3DInspCam", cam_d)
+scene.collection.objects.link(cam)
+scene.camera = cam
+
+os.makedirs(out_dir, exist_ok=True)
+# 12 cameras: 8 around 360 deg + Top + Under + 2 front macro close-ups
+cams = [
+    (0.0,   6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (45.0,  8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (90.0,  6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (135.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (180.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (225.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (270.0, 6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (315.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
+    (0.0,  75.0, 3.10, 50.0, (0.0, 0.0, 0.04)),
+    (-14.0,-30.0,2.80, 52.0, (0.0, 0.0, 0.04)),
+    (4.0,   5.0, 1.50, 75.0, (0.0, -0.14, 0.18)),
+    (0.0,   2.0, 1.65, 72.0, (0.0, -0.14,-0.22)),
+]
+for idx, (az, el, dist, lens, tgt) in enumerate(cams):
+    cam_d.lens = lens
+    t = Vector(tgt)
+    azr, elr = math.radians(az), math.radians(el)
+    cam.location = t + Vector((
+        dist * math.sin(azr) * math.cos(elr),
+        -dist * math.cos(azr) * math.cos(elr),
+        dist * math.sin(elr),
+    ))
+    cam.rotation_euler = (t - cam.location).to_track_quat("-Z", "Y").to_euler()
+    scene.render.filepath = os.path.join(out_dir, f"view_{idx:02d}.png")
+    bpy.ops.render.render(write_still=True)
+"""
+
+_INSPECTION_LABELS = [
+    "1. Фронт (0°)",
+    "2. Спереди-справа (45°)",
+    "3. Справа (90°)",
+    "4. Сзади-справа (135°)",
+    "5. Сзади (180°)",
+    "6. Сзади-слева (225°)",
+    "7. Слева (270°)",
+    "8. Спереди-слева (315°)",
+    "9. Сверху (+75°)",
+    "10. Снизу / Подбородок (-30°)",
+    "11. Макро: Верх / Голова",
+    "12. Макро: Центр / Детали",
+]
+
+
+def render_inspection_sheet(
+    mesh_path: str | Path,
+    sheet_path: str | Path,
+    *,
+    mode: str = "pbr",
+    blender_path: str | Path | None = None,
+    tile_size: int = 400,
+    samples: int = 16,
+    timeout_seconds: float = 240.0,
+) -> dict[str, Any]:
+    """Render a labeled 4x3 (12-camera) 360-degree + macro QA inspection contact sheet."""
+    from PIL import ImageDraw, ImageFont
+
+    _pin_temp_env()
+    t0 = time.perf_counter()
+    mode_norm = "pbr" if str(mode).lower() == "pbr" else "clay"
+    src_mesh = Path(mesh_path)
+    if not src_mesh.is_file():
+        return {"ok": False, "mode": mode_norm, "error": f"Mesh file not found: {src_mesh}"}
+
+    blender = resolve_blender_path(blender_path)
+    if not blender:
+        return {"ok": False, "mode": mode_norm, "error": "Blender executable not found."}
+
+    sheet_out = Path(sheet_path)
+    try:
+        with tempfile.TemporaryDirectory(prefix="k3d-inspect-", dir=str(TMP_DIR)) as tmp_str:
+            tmp_dir = Path(tmp_str)
+            script_path = tmp_dir / "render_inspection.py"
+            script_path.write_text(_BLENDER_INSPECTION_SCRIPT, encoding="utf-8")
+
+            blender_input = _prepare_blender_input(src_mesh, tmp_dir)
+            render_dir = tmp_dir / "tiles"
+            render_dir.mkdir(parents=True, exist_ok=True)
+
+            env = _pin_temp_env(os.environ.copy())
+            cmd = [
+                blender,
+                "-b",
+                "-noaudio",
+                "--factory-startup",
+                "--python-exit-code",
+                "1",
+                "-P",
+                str(script_path),
+                "--",
+                str(blender_input),
+                str(render_dir),
+                mode_norm,
+                str(int(tile_size)),
+                str(int(samples)),
+                str(TMP_DIR),
+            ]
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=float(timeout_seconds),
+            )
+            if proc.returncode != 0:
+                diag = (proc.stderr or proc.stdout or "Blender exited non-zero").strip()[-2000:]
+                return {
+                    "ok": False,
+                    "mode": mode_norm,
+                    "blender_path": blender,
+                    "error": f"Blender inspection failed (code {proc.returncode}): {diag}",
+                }
+
+            hdr = 28
+            cols, rows = 4, 3
+            sheet = Image.new("RGB", (tile_size * cols, (tile_size + hdr) * rows), (12, 16, 24))
+            draw = ImageDraw.Draw(sheet)
+            font = None
+            for font_name in ("seguisb.ttf", "segoeui.ttf", "arialbd.ttf"):
+                try:
+                    font = ImageFont.truetype(font_name, 14)
+                    break
+                except Exception:
+                    continue
+            if font is None:
+                font = ImageFont.load_default()
+
+            for idx, lbl in enumerate(_INSPECTION_LABELS):
+                tp = render_dir / f"view_{idx:02d}.png"
+                if not tp.is_file():
+                    return {"ok": False, "mode": mode_norm, "error": f"Missing inspection tile: {tp.name}"}
+                r, c = divmod(idx, cols)
+                x0, y0 = c * tile_size, r * (tile_size + hdr)
+                draw.text((x0 + 10, y0 + 6), lbl, fill=(235, 242, 250), font=font)
+                with Image.open(tp) as im:
+                    sheet.paste(im.convert("RGB"), (x0, y0 + hdr))
+
+            sheet_out.parent.mkdir(parents=True, exist_ok=True)
+            sheet.save(sheet_out, format="PNG", optimize=True)
+
+        return {
+            "ok": True,
+            "mode": mode_norm,
+            "blender_path": blender,
+            "sheet_path": str(sheet_out),
+            "cameras": len(_INSPECTION_LABELS),
+            "elapsed_s": round(time.perf_counter() - t0, 2),
+        }
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "mode": mode_norm, "error": f"Blender inspection timed out after {timeout_seconds:g}s"}
+    except Exception as exc:
+        return {"ok": False, "mode": mode_norm, "error": f"{type(exc).__name__}: {exc}"}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Render 3D preview contact sheet and thumbnail via Blender CPU Cycles.")
     parser.add_argument("mesh", help="Path to input mesh (.glb/.gltf/.obj/.ply/.stl)")

@@ -225,9 +225,14 @@ def _resolve_primary_glb(job_dir: Path, meta: dict[str, Any]) -> Path | None:
     kind = meta.get("kind", "")
     candidates: list[Path] = []
     if kind == "tex":
-        if arts.get("textured_glb"):
-            candidates.append(Path(arts["textured_glb"]))
-        candidates.append(job_dir / "textures" / "textured_mesh.glb")
+        for key, rel in (
+            ("textured_normal_glb", "textures/textured_normal_4k.glb"),
+            ("highpoly_textured_glb", "textures/highpoly_textured_4k.glb"),
+            ("textured_glb", "textures/textured_mesh.glb"),
+        ):
+            if arts.get(key):
+                candidates.append(Path(arts[key]))
+            candidates.append(job_dir / rel)
     else:
         for key in ("detail_glb", "coarse_glb", "primary_mesh"):
             if arts.get(key):
@@ -493,7 +498,7 @@ def decorate_item(meta: dict[str, Any], job_dir: Path) -> dict[str, Any]:
     if thumb_path.is_file() and "thumb" not in urls:
         urls["thumb"] = file_url(str(thumb_path))
 
-    for sheet_name in ("clay_sheet", "pbr_sheet", "macro_comparison_sheet"):
+    for sheet_name in ("clay_sheet", "pbr_sheet", "macro_comparison_sheet", "inspection_sheet"):
         sp = job_dir / "preview" / f"{sheet_name}.png"
         if sp.is_file() and sheet_name not in urls:
             urls[sheet_name] = file_url(str(sp))
@@ -545,7 +550,7 @@ def decorate_item(meta: dict[str, Any], job_dir: Path) -> dict[str, Any]:
         (job_dir / "albedo_sheet.png").is_file() and (job_dir / "material_sheet.png").is_file()
     )
     uv_prep = arts.get("uv_prepared_glb")
-    passes_npz = arts.get("rendered_passes_npz")
+    passes_npz = arts.get("rendered_passes") or arts.get("rendered_passes_npz")
     out["has_tex_cache"] = (
         ((job_dir / "textures" / "uv_prepared.glb").is_file() or (bool(uv_prep) and Path(uv_prep).is_file()))
         and ((job_dir / "latents" / "rendered_passes.npz").is_file() or (bool(passes_npz) and Path(passes_npz).is_file()))
@@ -817,8 +822,9 @@ def _build_unified_model(
                     slots["coarse"] = _build_slot_payload(v, slot_name="coarse", mesh_url=m_url)
                     break
 
-    # 2. slots.detail: newest done full / detail_from_coarse* with detail.glb (or primary_mesh)
-    for v in done_versions:
+    # 2. slots.detail: highest-poly done full / detail_from_coarse* (tie-break: newest)
+    best_detail: tuple[int, int, dict[str, Any], str] | None = None
+    for idx_v, v in enumerate(done_versions):
         if v.get("kind") == "geo" and v.get("mode") in ("full", "detail_from_coarse", "detail_from_coarse_latents"):
             m_url, _ = _resolve_slot_mesh(
                 v, "detail_glb", ("geometry/detail.glb", "detail.glb"),
@@ -826,8 +832,13 @@ def _build_unified_model(
             if not m_url:
                 m_url, _ = _resolve_slot_mesh(v, "primary_mesh", ())
             if m_url:
-                slots["detail"] = _build_slot_payload(v, slot_name="detail", mesh_url=m_url)
-                break
+                fc = int(((v.get("mesh_stats") or {}).get("detail") or {}).get("faces") or 0)
+                cand = (fc, -idx_v, v, m_url)
+                if best_detail is None or (cand[0], cand[1]) > (best_detail[0], best_detail[1]):
+                    best_detail = cand
+    if best_detail is not None:
+        _, _, det_v, det_url = best_detail
+        slots["detail"] = _build_slot_payload(det_v, slot_name="detail", mesh_url=det_url)
 
     # 3. slots.redecode: newest done redecode with detail.glb (or primary_mesh)
     for v in done_versions:

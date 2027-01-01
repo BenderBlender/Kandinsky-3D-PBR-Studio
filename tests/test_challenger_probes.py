@@ -10,6 +10,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 import urllib.error
@@ -557,6 +558,151 @@ class TestUvFallback(unittest.TestCase):
         self.assertEqual(report2["selected_method"], "blender_smart_uv")
         self.assertTrue(validate_uv_atlas(uv_mesh2, 512).valid)
         self.assertTrue(validate_preserved_surface(mesh, uv_mesh2)["triangle_geometry_equivalent"])
+
+
+class TestQARegressions(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = Path(tempfile.mkdtemp(prefix="k3d-qa-reg-"))
+        self.orig_lib = os.environ.get("KANDINSKY3D_LIBRARY_DIR")
+        os.environ["KANDINSKY3D_LIBRARY_DIR"] = str(self.tmp_dir)
+
+    def tearDown(self) -> None:
+        if self.orig_lib is None:
+            os.environ.pop("KANDINSKY3D_LIBRARY_DIR", None)
+        else:
+            os.environ["KANDINSKY3D_LIBRARY_DIR"] = self.orig_lib
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_heal_occluded_components_3d_transfers_from_3d_neighbor(self) -> None:
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            import ui.worker as wrk
+        finally:
+            sys.stdout, sys.stderr = orig_out, orig_err
+
+        # Component 0 (main observed purple hair) + Component 1 (tiny nearby floating hair tuft with orange bleed)
+        v = np.asarray([
+            [0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0],
+            [0.01, 0.01, 0.02], [0.05, 0.01, 0.02], [0.01, 0.05, 0.02],
+        ], dtype=np.float32)
+        f = np.asarray([[0, 1, 2], [3, 4, 5]], dtype=np.int64)
+        mesh = trimesh.Trimesh(vertices=v, faces=f, process=False)
+
+        H = W = 16
+        valid = np.zeros((H, W), dtype=bool)
+        obs = np.zeros((H, W), dtype=bool)
+        fid = np.full((H, W), -1, dtype=np.int32)
+        pos = np.zeros((H, W, 3), dtype=np.float32)
+        baked = np.zeros((H, W, 5), dtype=np.uint8)
+
+        # Component 0 observed texels: purple [160, 40, 180]
+        valid[0:6, 0:6] = True
+        obs[0:6, 0:6] = True
+        fid[0:6, 0:6] = 0
+        pos[0:6, 0:6] = np.array([0.02, 0.02, 0.0], dtype=np.float32)
+        baked[0:6, 0:6] = np.array([160, 40, 180, 200, 10], dtype=np.uint8)
+
+        # Component 1 unobserved texels: orange bleed [240, 90, 10]
+        valid[10:14, 10:14] = True
+        fid[10:14, 10:14] = 1
+        pos[10:14, 10:14] = np.array([0.02, 0.02, 0.02], dtype=np.float32)
+        baked[10:14, 10:14] = np.array([240, 90, 10, 80, 200], dtype=np.uint8)
+
+        healed, stats = wrk._heal_occluded_components_3d(
+            mesh, baked, obs, {"surface": {"valid": valid, "face_id": fid, "position": pos}}
+        )
+        self.assertEqual(stats["healed_components"], 1)
+        self.assertEqual(stats["healed_texels"], 16)
+        # Main observed component untouched
+        self.assertTrue(np.array_equal(healed[0:6, 0:6], baked[0:6, 0:6]))
+        # Floating tuft healed to purple from nearby 3D neighbor
+        self.assertTrue(np.all(healed[10:14, 10:14, 0] == 160))
+        self.assertTrue(np.all(healed[10:14, 10:14, 1] == 40))
+        self.assertTrue(np.all(healed[10:14, 10:14, 2] == 180))
+
+    def test_repro_snippets_compile_cleanly_on_windows_paths(self) -> None:
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            import ui.worker as wrk
+        finally:
+            sys.stdout, sys.stderr = orig_out, orig_err
+
+        from ui.config import DEFAULT_GEO_PARAMS, DEFAULT_TEX_PARAMS
+
+        geo_snip = wrk._make_repro_geo_snippet(
+            r"M:\Neyrosety\Kandinsky3D-geo\models\Kandinsky3D-geo",
+            DEFAULT_GEO_PARAMS,
+            r"M:\Neyrosety\Kandinsky3D-geo\in.png",
+            r"M:\Neyrosety\Kandinsky3D-geo\out.glb",
+        )
+        geo_py = geo_snip.split("# Python API", 1)[1].split("\n", 1)[1]
+        compile(geo_py, "<geo_repro>", "exec")
+        self.assertNotIn(": true", geo_py)
+        self.assertNotIn(": false", geo_py)
+        self.assertNotIn(": null", geo_py)
+
+        tex_snip = wrk._make_repro_tex_snippet(
+            r"M:\Neyrosety\Kandinsky3D-geo\models\Kandinsky3D-tex",
+            DEFAULT_TEX_PARAMS,
+            {"tex_offload": "sequential", "tex_dtype": "bfloat16", "blender_path": r"M:\Neyrosety\blender.exe"},
+            r"M:\Neyrosety\Kandinsky3D-geo\in.png",
+            r"M:\Neyrosety\Kandinsky3D-geo\mesh.glb",
+            r"M:\Neyrosety\Kandinsky3D-geo\out.glb",
+        )
+        tex_py = tex_snip.split("# Python API", 1)[1].split("\n", 1)[1]
+        compile(tex_py, "<tex_repro>", "exec")
+        self.assertNotIn(": true", tex_py)
+        self.assertNotIn(": false", tex_py)
+        self.assertNotIn(": null", tex_py)
+
+    def test_primary_glb_prefers_normal_4k_and_detail_slot_prefers_max_faces(self) -> None:
+        proj = self.tmp_dir / "projects" / "qa_slot_proj"
+        # High-poly 1.5M job created FIRST
+        d_hi = proj / "geo_20270101_000001_high01"
+        (d_hi / "geometry").mkdir(parents=True, exist_ok=True)
+        (d_hi / "input").mkdir(parents=True, exist_ok=True)
+        img_bytes = _make_png_bytes((40, 120, 200))
+        (d_hi / "input" / "original.png").write_bytes(img_bytes)
+        _make_valid_glb(d_hi / "geometry" / "detail.glb")
+        (d_hi / "metadata.json").write_text(json.dumps({
+            "schema_version": 2, "job_id": "geo_20270101_000001_high01",
+            "project": "qa_slot_proj", "kind": "geo", "mode": "full", "status": "done",
+            "created_at": "2027-01-01 00:00:01",
+            "mesh_stats": {"detail": {"faces": 1463552}},
+            "artifacts": {"detail_glb": str(d_hi / "geometry" / "detail.glb")},
+        }), encoding="utf-8")
+
+        # Lower-poly 240k detail job created LATER
+        d_lo = proj / "geo_20270101_001000_low001"
+        (d_lo / "geometry").mkdir(parents=True, exist_ok=True)
+        (d_lo / "input").mkdir(parents=True, exist_ok=True)
+        (d_lo / "input" / "original.png").write_bytes(img_bytes)
+        _make_valid_glb(d_lo / "geometry" / "detail.glb")
+        (d_lo / "metadata.json").write_text(json.dumps({
+            "schema_version": 2, "job_id": "geo_20270101_001000_low001",
+            "project": "qa_slot_proj", "kind": "geo", "mode": "detail_from_coarse_latents", "status": "done",
+            "created_at": "2027-01-01 00:10:00",
+            "mesh_stats": {"detail": {"faces": 240188}},
+            "artifacts": {"detail_glb": str(d_lo / "geometry" / "detail.glb")},
+        }), encoding="utf-8")
+
+        models = lib.list_unified_models(project="qa_slot_proj")
+        self.assertEqual(len(models), 1)
+        self.assertEqual(models[0]["slots"]["detail"]["job_id"], "geo_20270101_000001_high01")
+        self.assertEqual(models[0]["slots"]["detail"]["faces"], 1463552)
+
+        # _resolve_primary_glb for kind=='tex' prefers textured_normal_4k.glb over textured_mesh.glb
+        d_tex = proj / "tex_20270101_002000_tex001"
+        (d_tex / "textures").mkdir(parents=True, exist_ok=True)
+        base_g = d_tex / "textures" / "textured_mesh.glb"
+        norm_g = d_tex / "textures" / "textured_normal_4k.glb"
+        _make_valid_glb(base_g)
+        _make_valid_glb(norm_g)
+        meta_tex = {
+            "kind": "tex",
+            "artifacts": {"textured_glb": str(base_g), "textured_normal_glb": str(norm_g)},
+        }
+        self.assertEqual(lib._resolve_primary_glb(d_tex, meta_tex).resolve(), norm_g.resolve())
 
 
 if __name__ == "__main__":

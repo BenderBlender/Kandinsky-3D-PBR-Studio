@@ -9,7 +9,7 @@
 [![GPU Target](https://img.shields.io/badge/GPU-RTX%204090%20(24%20GB%20VRAM)-76b900?style=for-the-badge&logo=nvidia&logoColor=white)](#инженерная-стабилизация-windows--rtx-4090)
 [![3D Viewport](https://img.shields.io/badge/Viewport-Three.js%200.170%20%2B%20GTAO%20%2B%20AgX-2dd4bf?style=for-the-badge)](#профессиональный-офлайн-3d-вьюер-threejs-01700)
 [![High-Poly PBR](https://img.shields.io/badge/High--Poly%20PBR-4K%20Normal%20%2B%201.5M%20UV-f59e0b?style=for-the-badge)](#главная-инновация-high-poly-pbr-enhancement-engine)
-[![Tests](https://img.shields.io/badge/Tests-23%2F23%20Passing-10b981?style=for-the-badge)](#проверка-и-автотесты)
+[![Tests](https://img.shields.io/badge/Tests-28%2F28%20Passing-10b981?style=for-the-badge)](#проверка-и-автотесты)
 
 <br/>
 
@@ -46,7 +46,7 @@
 | **Итеративность и кэширование** | Каждый запуск с нуля (~6–15 минут) | **Сохранение и переиспользование всего конвейера**: `coarse_only`, `detail_from_coarse_latents`, `redecode` (**8–18 с**), `rediffuse_tex` (кэш UV + Blender), `rebake_def` (**5–15 с**), **авто-цепочка 100k Retopo → PBR** |
 | **Библиотека моделей** | Разрозненные файлы | **Единая база моделей (`ui/library.py`)**: автогруппировка версий (`Coarse › Detail › Ретопо › PBR › +4K Norm › PBR 1.5M`), рейтинг, теги, ZIP, и **0-VRAM Blender CPU 3D-превью** |
 | **Стабильность на Windows / 24 GB VRAM** | Требует ручной настройки `cudaMallocAsync`, `tex_offload="model"` даёт OOM на RTX 4090, временные файлы пишутся на `C:` | `tex_offload="sequential"` (**~10.3 GB VRAM**), `TORCH_COMPILE_DISABLE=1`, авто-проброс `vcvars64.bat`, **0 байт на диск `C:`** (`.tmp/`), изолированный GPU-воркер с мгновенным сбросом VRAM (`stop_studio.bat`) |
-| **Автоматизация и тесты** | Нет HTTP API; папка `tests/` упомянута в README, но отсутствует в репо | **Agent-ready HTTP API** (`/api/capabilities`, `/api/presets`, `/api/agents.md`, `/api/library/models`) + **23 автоматизированных теста** (`tests/`) |
+| **Автоматизация и тесты** | Нет HTTP API; папка `tests/` упомянута в README, но отсутствует в репо | **Agent-ready HTTP API** (`/api/capabilities`, `/api/presets`, `/api/agents.md`, `/api/library/models`) + **28 автоматизированных тестов** (`tests/`) |
 
 ---
 
@@ -229,10 +229,10 @@ Kandinsky-3D-PBR-Studio/
 │   ├── worker.py              # Изолированный GPU-воркер (Geo + Tex + кэши + пошаговый прогресс)
 │   ├── highpoly_pbr.py        # GPU 4K Normal Map Baker (Метод 1), 1.5M UV Transfer (Метод 2), 2x3 Cycles рендер
 │   ├── library.py             # Единая библиотека моделей (Union-Find, слоты, метаданные, ZIP)
-│   ├── preview_renderer.py    # Без-VRAM рендерер 4-view clay/pbr карточек на Blender CPU Cycles
+│   ├── preview_renderer.py    # Без-VRAM рендерер 4-view clay/pbr карточек и 12-камерного 360°+макро листа на Blender CPU Cycles
 │   ├── config.py              # Каталог 22 пресетов, аудит 42 скрытых параметров, правила окружения
 │   └── static/                # Офлайн-фронтенд (HTML/CSS/JS + Three.js 0.170.0 в vendor/)
-├── tests/                     # 23 автоматизированных теста (API, пресеты, математика Normal/UV, библиотека)
+├── tests/                     # 28 автоматизированных тестов (API, пресеты, математика Normal/UV, библиотека)
 ├── docs/images/               # Скриншоты студии и макро-сравнения примеров для документации
 ├── start_studio.bat           # Запуск студии с изоляцией временных файлов (поддерживает --no-browser, --detached)
 ├── stop_studio.bat            # Штатная остановка Uvicorn, GPU-воркера и освобождение 100% VRAM
@@ -299,12 +299,12 @@ stop_studio.bat
 
 ## Проверка и автотесты
 
-Все 23 теста из [`tests/`](tests/) изолированы в `.tmp/` и работают без загрузки весов нейросетей:
+Все 28 тестов из [`tests/`](tests/) изолированы в `.tmp/` и работают без загрузки весов нейросетей:
 
-- [`tests/test_highpoly_pbr.py`](tests/test_highpoly_pbr.py) — тест субмиллиметровых барицентриков (`L = 0.0005`), проверка знака тангентов Lengyel (`+1`/`-1`) на зеркальных UV-островах и e2e прогон запекания Normal Map + переноса UV.
+- [`tests/test_highpoly_pbr.py`](tests/test_highpoly_pbr.py) — тест субмиллиметровых барицентриков (`L = 0.0005`), адаптивного `cKDTree`-переноса UV на крупных треугольниках, проверки знака тангентов Lengyel (`+1`/`-1`) на зеркальных UV-островах и e2e прогон запекания Normal Map + переноса UV.
 - [`tests/test_api_and_presets.py`](tests/test_api_and_presets.py) — e2e тесты FastAPI-эндпоинтов (`/api/bootstrap`, `/api/presets`, `/api/capabilities`, `/api/geo/run`, `/api/tex/run`, `rebake_def`, `rediffuse_tex`, загрузка 3D-превью).
 - [`tests/test_library_unified.py`](tests/test_library_unified.py) — проверка Union-Find группировки моделей, слотов и безопасного удаления версий.
-- [`tests/test_challenger_probes.py`](tests/test_challenger_probes.py) — математическая точность `_unrotate_mesh` (`< 1e-6`), конкурентные гонки записи `metadata.json`, path-traversal защита и edge-кейсы.
+- [`tests/test_challenger_probes.py`](tests/test_challenger_probes.py) — математическая точность `_unrotate_mesh` (`< 1e-6`), конкурентные гонки записи `metadata.json`, path-traversal защита, фолбэк `Blender SmartUV`, 3D-лечение окклюдированных компонент, валидный Python в repro-сниппетах и edge-кейсы.
 
 ```powershell
 $env:TEMP = "$PWD\.tmp"; $env:TMP = "$PWD\.tmp"; $env:TMPDIR = "$PWD\.tmp"

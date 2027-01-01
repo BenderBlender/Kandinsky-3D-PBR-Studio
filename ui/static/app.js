@@ -1,4 +1,4 @@
-import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.7';
+import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.8';
 
 const $ = (id) => document.getElementById(id);
 
@@ -47,6 +47,13 @@ const state = {
   texSourceJobId: '',
   texCustomMeshUploaded: false,
   texCustomImgUploaded: false,
+  lastFullTexPreset: 'tex_balanced_2k',
+  busyStartedAt: 0,
+  busyBaseStageText: '',
+  busyProgressPct: 0,
+  busyTimerHandle: null,
+  lightboxItems: [],
+  lightboxIndex: 0,
   lastSyncedModelKey: '',
   activeLookKey: 'tripo_pbr',
   activeCamPreset: '3/4',
@@ -324,6 +331,9 @@ function selectTexPreset(key, showToast = false) {
   const preset = state.bootstrap?.presets_tex?.[key];
   if (!preset) return;
   $('texPreset').value = key;
+  if (!['tex_rediffuse', 'tex_rebake_def'].includes(key)) {
+    state.lastFullTexPreset = key;
+  }
   document.querySelectorAll('[data-textile]').forEach(b => b.classList.toggle('active', b.dataset.textile === key));
   const curMode = $('tex_mode').value;
   const merged = { ...state.bootstrap.defaults_tex, ...preset.params };
@@ -604,6 +614,23 @@ function findBestMeshVersionsForTex(model, job) {
     const [tb, db] = texMeshRank(b);
     return ta !== tb ? ta - tb : da - db;
   });
+  if (!list.length && job?.kind === 'tex') {
+    const srcId = job.source_mesh_job_id || job.source_job_id || '';
+    const srcJob = srcId ? findJobById(srcId) : null;
+    const meshP = job.mesh_path || srcJob?.artifacts?.detail_glb || srcJob?.artifacts?.coarse_glb || '';
+    if (meshP) {
+      list.push({
+        job_id: srcJob?.job_id || srcId || job.job_id,
+        path: meshP,
+        faces: srcJob?.mesh_stats?.detail?.faces || job.mesh_stats?.textured?.faces || 0,
+        mode: srcJob?.mode || 'external',
+        preset: srcJob?.preset || '',
+        has_detail_latents: Boolean(srcJob?.has_detail_latents),
+        image_path: job.image_path || srcJob?.image_path || '',
+        input_url: job.urls?.input_image || srcJob?.urls?.input_image || '',
+      });
+    }
+  }
   return list;
 }
 
@@ -859,6 +886,7 @@ function renderExportStage(model, job) {
   const texJob = slots.textured?.job || (job?.kind === 'tex' ? job : null);
   const tu = texJob?.urls || job?.urls || {};
   const mapPairs = [
+    ['🔍 360° Осмотр (12 камер)', tu.inspection_sheet],
     ['2×3 Сравнение методов', tu.macro_comparison_sheet],
     ['4K Tangent Normal Map', tu.baked_normal],
     ['UV Albedo (BaseColor)', tu.baked_albedo],
@@ -1184,10 +1212,30 @@ function bindUI() {
   $('texPreset').addEventListener('change', () => selectTexPreset($('texPreset').value, true));
   $('geo_mode').addEventListener('change', toggleGeoConditionals);
   $('geo_use_independent_seeds').addEventListener('change', toggleGeoConditionals);
+  function syncResolutionFromCachedTexJob(sourceJobId) {
+    const src = findJobById(sourceJobId);
+    const p = src?.params || {};
+    if (p.uv_resolution && $('tex_uv_resolution')) {
+      $('tex_uv_resolution').value = String(p.uv_resolution);
+    }
+    if (p.render_resolution && $('tex_render_resolution')) {
+      $('tex_render_resolution').value = String(p.render_resolution);
+    }
+  }
+
   $('tex_mode').addEventListener('change', () => {
-    syncTexModeButtons($('tex_mode').value);
+    const mode = $('tex_mode').value;
+    syncTexModeButtons(mode);
     toggleTexConditionals();
     syncContextualStagesWithActiveModel();
+    if (['rebake_def', 'rediffuse_tex'].includes(mode)) {
+      syncResolutionFromCachedTexJob($('tex_source_job_id')?.value);
+    }
+  });
+  $('tex_source_job_id')?.addEventListener('change', (e) => {
+    if (['rebake_def', 'rediffuse_tex'].includes($('tex_mode').value)) {
+      syncResolutionFromCachedTexJob(e.target.value);
+    }
   });
   document.querySelectorAll('#texModeSeg [data-texmode]').forEach(b => {
     b.addEventListener('click', () => {
@@ -1200,10 +1248,44 @@ function bindUI() {
       } else if (mode === 'rediffuse_tex' && state.bootstrap?.presets_tex?.tex_rediffuse) {
         selectTexPreset('tex_rediffuse', false);
         $('tex_mode').value = 'rediffuse_tex';
+      } else if (mode === 'full') {
+        const restoreKey = state.lastFullTexPreset || 'tex_balanced_2k';
+        if (state.bootstrap?.presets_tex?.[restoreKey]) {
+          selectTexPreset(restoreKey, false);
+        }
+        $('tex_mode').value = 'full';
       }
       toggleTexConditionals();
       syncContextualStagesWithActiveModel();
+      if (['rebake_def', 'rediffuse_tex'].includes(mode)) {
+        syncResolutionFromCachedTexJob($('tex_source_job_id')?.value);
+      }
     });
+  });
+
+  $('camInspectSelect')?.addEventListener('change', (e) => {
+    const val = e.target.value;
+    if (val) {
+      state.activeCamPreset = val;
+      state.viewer.setCameraPreset(val);
+      e.target.value = '';
+    }
+  });
+
+  // Lightbox controls
+  $('lightboxClose')?.addEventListener('click', closeImgLightbox);
+  $('imgLightboxModal')?.addEventListener('click', (e) => {
+    if (e.target === $('imgLightboxModal')) closeImgLightbox();
+  });
+  $('lightboxPrev')?.addEventListener('click', () => stepImgLightbox(-1));
+  $('lightboxNext')?.addEventListener('click', () => stepImgLightbox(1));
+  $('lightboxZoomBtn')?.addEventListener('click', toggleImgLightboxZoom);
+  $('lightboxImg')?.addEventListener('click', toggleImgLightboxZoom);
+  window.addEventListener('keydown', (e) => {
+    if ($('imgLightboxModal')?.classList.contains('hidden')) return;
+    if (e.key === 'Escape') closeImgLightbox();
+    else if (e.key === 'ArrowLeft') stepImgLightbox(-1);
+    else if (e.key === 'ArrowRight') stepImgLightbox(1);
   });
 
   // Refine stage controls
@@ -2008,13 +2090,49 @@ async function runBatchPresets() {
   }
 }
 
+const STAGE_PROGRESS_PCT = {
+  worker_start: 3,
+  rmbg: 8,
+  load_geo: 12,
+  uv_blender: 14,
+  load_tex: 18,
+  rebake_def: 35,
+  def_bake: 90,
+  normal_bake_4k: 94,
+  highpoly_uv_transfer: 96,
+  macro_compare_render: 97,
+  preview_render: 98,
+};
+
+function updateBusyStageLabel() {
+  if (!state.busyBaseStageText) return;
+  const elapsed = state.busyStartedAt ? Math.max(0, Math.floor((Date.now() - state.busyStartedAt) / 1000)) : 0;
+  $('progStage').textContent = elapsed > 0 ? `${state.busyBaseStageText} (${elapsed}с)` : state.busyBaseStageText;
+}
+
 function setBusyUI(busy, stageText) {
   ['btnRunGeo', 'btnRunRefine', 'btnRunTex', 'btnRunBatch'].forEach(id => {
     if ($(id)) $(id).disabled = busy;
   });
-  if (stageText) $('progStage').textContent = stageText;
-  if (!busy) $('progBar').style.width = '100%';
-  else $('progBar').style.width = '5%';
+  if (state.busyTimerHandle) {
+    clearInterval(state.busyTimerHandle);
+    state.busyTimerHandle = null;
+  }
+  if (busy) {
+    state.busyStartedAt = Date.now();
+    state.busyProgressPct = 4;
+    state.busyBaseStageText = stageText || 'Выполнение...';
+    $('progPct').textContent = '0%';
+    $('progBar').style.width = '4%';
+    updateBusyStageLabel();
+    state.busyTimerHandle = setInterval(updateBusyStageLabel, 1000);
+  } else {
+    state.busyStartedAt = 0;
+    state.busyBaseStageText = '';
+    state.busyProgressPct = 100;
+    if (stageText) $('progStage').textContent = stageText;
+    $('progBar').style.width = '100%';
+  }
 }
 
 // ==================== SSE EVENTS ====================
@@ -2026,7 +2144,15 @@ function connectSSE() {
 
 function handleEvent(ev) {
   if (ev.type === 'stage') {
-    $('progStage').textContent = ev.message || ev.stage;
+    state.busyBaseStageText = ev.message || ev.stage;
+    updateBusyStageLabel();
+    const mapped = STAGE_PROGRESS_PCT[ev.stage];
+    if (mapped !== undefined) {
+      const overall = Math.max(state.busyProgressPct || 0, mapped);
+      state.busyProgressPct = overall;
+      $('progPct').textContent = `${overall}%`;
+      $('progBar').style.width = `${overall}%`;
+    }
     appendLog('dtab-logs', `[STAGE] ${ev.message || ev.stage}`, 'log-stage');
   } else if (ev.type === 'progress') {
     const pct = Math.round((ev.step / Math.max(ev.total, 1)) * 100);
@@ -2034,10 +2160,12 @@ function handleEvent(ev) {
     let stageLabel = 'Detail';
     if (ev.stage === 'coarse') { overall = Math.round(pct * 0.45); stageLabel = 'Coarse'; }
     else if (ev.stage === 'detail') { overall = Math.round(45 + pct * 0.45); stageLabel = 'Detail'; }
-    else if (ev.stage === 'tex') { overall = Math.round(15 + pct * 0.75); stageLabel = 'PBR DiT'; }
-    $('progStage').textContent = `${stageLabel} ${ev.step}/${ev.total}`;
-    $('progPct').textContent = `${overall}%`;
-    $('progBar').style.width = `${overall}%`;
+    else if (ev.stage === 'tex') { overall = Math.round(18 + pct * 0.72); stageLabel = 'PBR DiT'; }
+    state.busyProgressPct = Math.max(state.busyProgressPct || 0, overall);
+    state.busyBaseStageText = `${stageLabel} ${ev.step}/${ev.total}`;
+    updateBusyStageLabel();
+    $('progPct').textContent = `${state.busyProgressPct}%`;
+    $('progBar').style.width = `${state.busyProgressPct}%`;
   } else if (ev.type === 'log') {
     appendLog('dtab-logs', ev.text, ev.stream === 'stderr' ? 'log-err' : '');
   } else if (ev.type === 'tool_output') {
@@ -2281,7 +2409,7 @@ function updateVersionSwitcherBar(job, model) {
     const opt = document.createElement('option');
     opt.value = v.job_id;
     const ms = v.mesh_stats?.textured || v.mesh_stats?.detail || v.mesh_stats?.coarse || {};
-    const lbl = v.kind === 'tex' ? 'PBR (База без Normal)' : roleLabel(v.stage_role || v.mode);
+    const lbl = v.kind === 'tex' ? ((ms.faces || 0) >= 500000 ? 'PBR High-Poly' : 'PBR (База без Normal)') : roleLabel(v.stage_role || v.mode);
     opt.textContent = `${lbl} · ${fmtFaces(ms.faces)}`;
     vSel.appendChild(opt);
   }
@@ -2300,7 +2428,10 @@ function updateVersionSwitcherBar(job, model) {
   if (pbrVars.standard?.url) {
     const o = document.createElement('option');
     o.value = `url:${pbrVars.standard.url}`;
-    o.textContent = `База PBR (${fmtFaces(pbrVars.standard.faces)} без Normal)`;
+    const fc = pbrVars.standard.faces || 0;
+    o.textContent = fc >= 500000
+      ? `PBR High-Poly (${fmtFaces(fc)})`
+      : `База PBR (${fmtFaces(fc)} без Normal)`;
     cmpSel.appendChild(o);
   }
   if (pbrVars.normal_4k?.url) {
@@ -2484,15 +2615,85 @@ async function openJob(job, model = null, preferSlot = null) {
   renderRightAssetRail();
 }
 
+function openImgLightbox(items, startIdx = 0) {
+  if (!items?.length) return;
+  state.lightboxItems = items;
+  state.lightboxIndex = Math.max(0, Math.min(startIdx, items.length - 1));
+  $('lightboxBody')?.classList.remove('zoomed');
+  if ($('lightboxZoomBtn')) $('lightboxZoomBtn').textContent = '🔍 200%';
+  renderImgLightboxFrame();
+  $('imgLightboxModal')?.classList.remove('hidden');
+}
+
+function renderImgLightboxFrame() {
+  const it = state.lightboxItems[state.lightboxIndex];
+  if (!it) return;
+  $('lightboxTitle').textContent = it.label || 'Просмотр';
+  $('lightboxCounter').textContent = `${state.lightboxIndex + 1} / ${state.lightboxItems.length}`;
+  $('lightboxImg').src = it.url;
+  $('lightboxOpenRaw').href = it.url;
+  $('lightboxPrev').disabled = state.lightboxItems.length <= 1;
+  $('lightboxNext').disabled = state.lightboxItems.length <= 1;
+}
+
+function stepImgLightbox(delta) {
+  if (!state.lightboxItems.length) return;
+  state.lightboxIndex = (state.lightboxIndex + delta + state.lightboxItems.length) % state.lightboxItems.length;
+  renderImgLightboxFrame();
+}
+
+function toggleImgLightboxZoom() {
+  const zoomed = $('lightboxBody')?.classList.toggle('zoomed');
+  if ($('lightboxZoomBtn')) $('lightboxZoomBtn').textContent = zoomed ? '🔍 100%' : '🔍 200%';
+}
+
+function closeImgLightbox() {
+  $('imgLightboxModal')?.classList.add('hidden');
+  $('lightboxBody')?.classList.remove('zoomed');
+}
+
 function renderDrawerPreviews(job) {
   const u = job.urls || {};
   const pv = $('dtab-previews');
   pv.innerHTML = '';
+
+  // Toolbar with 1-click 12-camera 360° + macro inspection renderer
+  const toolbar = document.createElement('div');
+  toolbar.className = 'preview-toolbar';
+  const hasInsp = Boolean(u.inspection_sheet);
+  toolbar.innerHTML = `
+    <span class="hint">Кликните по любой карте для просмотра с 200% зумом</span>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="btn btn-xs btn-primary" id="btnRenderInspection12">${hasInsp ? '↻ Обновить 12 камер' : '🔍 Снять 12 камер (360° + Макро)'}</button>
+    </div>`;
+  pv.appendChild(toolbar);
+  toolbar.querySelector('#btnRenderInspection12')?.addEventListener('click', async (ev) => {
+    const btn = ev.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '⏳ Рендер 12 камер...';
+    try {
+      const res = await api(`/api/library/items/${encodeURIComponent(job.job_id)}/render_inspection`, { method: 'POST' });
+      toast(`Осмотр 12 камер готов за ${res.elapsed_s}с!`, 'ok');
+      await Promise.all([refreshJobs(), refreshModelsData()]);
+      if (res.item) {
+        state.currentJob = res.item;
+        renderDrawerPreviews(res.item);
+        const inspUrl = res.item.urls?.inspection_sheet;
+        if (inspUrl) openImgLightbox([{ label: '🔍 360° Осмотр (12 камер)', url: inspUrl }], 0);
+      }
+    } catch (e) {
+      toast(`Ошибка рендера 12 камер: ${e.message}`, 'err');
+      btn.disabled = false;
+      btn.textContent = hasInsp ? '↻ Обновить 12 камер' : '🔍 Снять 12 камер (360° + Макро)';
+    }
+  });
+
   const imgs = [
-    ['3D Обложка', u.thumb],
+    ['🔍 360° Осмотр (12 камер)', u.inspection_sheet],
     ['2×3 Сравнение методов', u.macro_comparison_sheet],
     ['PBR 4 ракурса', u.pbr_sheet],
     ['Clay 4 ракурса', u.clay_sheet],
+    ['3D Обложка', u.thumb],
     ['Референс', u.input_image],
     ['4K Normal Map', u.baked_normal],
     ['6-view Albedo', u.albedo_sheet],
@@ -2502,15 +2703,27 @@ function renderDrawerPreviews(job) {
     ['Roughness', u.baked_roughness],
     ['Metallic', u.baked_metallic],
     ['DEF Маска', u.def_observed_mask],
-  ];
-  for (const [label, url] of imgs) {
-    if (!url) continue;
+  ].filter(([, url]) => Boolean(url)).map(([label, url]) => ({ label, url }));
+
+  imgs.forEach((entry, idx) => {
     const tile = document.createElement('div');
     tile.className = 'preview-tile';
-    tile.innerHTML = `<img src="${escHtml(url)}" alt="${escHtml(label)}" onclick="window.open('${escHtml(url)}','_blank')" /><span>${escHtml(label)}</span>`;
+    const im = document.createElement('img');
+    im.src = entry.url;
+    im.alt = entry.label;
+    im.title = 'Открыть с 200% зумом';
+    im.addEventListener('click', () => openImgLightbox(imgs, idx));
+    const sp = document.createElement('span');
+    sp.textContent = entry.label;
+    tile.append(im, sp);
     pv.appendChild(tile);
+  });
+  if (!imgs.length) {
+    const empty = document.createElement('div');
+    empty.className = 'hint';
+    empty.textContent = 'Для этой версии нет 2D-карт.';
+    pv.appendChild(empty);
   }
-  if (!pv.childElementCount) pv.innerHTML = '<div class="hint">Для этой версии нет 2D-карт.</div>';
 }
 
 function renderDrawerParams(job) {
