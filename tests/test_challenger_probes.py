@@ -508,5 +508,56 @@ class TestTexSourceImagePreparation(unittest.TestCase):
             wrk._prepare_tex_source_image(self.tmp_dir / "missing.png", {}, {})
 
 
+class TestUvFallback(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = TMP_ROOT / f"test_uv_fallback_{uuid.uuid4().hex[:8]}"
+        self.tmp_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self) -> None:
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_auto_falls_back_to_blender_on_xatlas_error_and_blender_smart_validates(self) -> None:
+        from kandinsky3d.uv_utils import UVPreparationError, validate_preserved_surface, validate_uv_atlas
+
+        orig_out, orig_err = sys.stdout, sys.stderr
+        try:
+            import ui.worker as wrk
+        finally:
+            sys.stdout, sys.stderr = orig_out, orig_err
+
+        mesh = trimesh.creation.icosphere(subdivisions=1, radius=0.7)
+        blender_exe = REPO_ROOT / "Kandinsky3D/.local/blender/blender-4.1.1-windows-x64/blender.exe"
+        if not blender_exe.is_file():
+            self.skipTest("Bundled Blender 4.1.1 not present")
+
+        # 1. uv_method='auto' falls back to Blender SmartUV when xatlas raises UVPreparationError
+        with mock.patch("kandinsky3d.uv_utils.prepare_mesh_uv", side_effect=UVPreparationError("timeout")):
+            uv_mesh, report = wrk._prepare_mesh_uv_smart(
+                mesh,
+                512,
+                self.tmp_dir,
+                xatlas_timeout_seconds=1.0,
+                uv_method="auto",
+                blender_path=str(blender_exe),
+            )
+        self.assertEqual(report["selected_method"], "blender_smart_uv")
+        self.assertTrue(validate_uv_atlas(uv_mesh, 512).valid)
+        self.assertTrue(validate_preserved_surface(mesh, uv_mesh)["triangle_geometry_equivalent"])
+
+        # 2. Explicit uv_method='blender_smart' runs directly without invoking xatlas
+        with mock.patch("kandinsky3d.uv_utils.prepare_mesh_uv", side_effect=AssertionError("xatlas should not be called")):
+            uv_mesh2, report2 = wrk._prepare_mesh_uv_smart(
+                mesh,
+                512,
+                self.tmp_dir,
+                xatlas_timeout_seconds=1.0,
+                uv_method="blender_smart",
+                blender_path=str(blender_exe),
+            )
+        self.assertEqual(report2["selected_method"], "blender_smart_uv")
+        self.assertTrue(validate_uv_atlas(uv_mesh2, 512).valid)
+        self.assertTrue(validate_preserved_surface(mesh, uv_mesh2)["triangle_geometry_equivalent"])
+
+
 if __name__ == "__main__":
     unittest.main()

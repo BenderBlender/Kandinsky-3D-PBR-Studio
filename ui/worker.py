@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import threading
@@ -253,6 +254,211 @@ def _prepare_tex_source_image(
                 torch.cuda.empty_cache()
 
     return source_img.convert("RGBA")
+
+
+_BLENDER_SMART_UV_SCRIPT = r"""
+import math
+import sys
+import bpy
+import numpy as np
+
+argv = sys.argv[sys.argv.index("--") + 1:]
+in_npz, out_npz, temp_dir = argv[0], argv[1], argv[2]
+
+bpy.ops.wm.read_factory_settings(use_empty=True)
+try:
+    bpy.context.preferences.filepaths.temporary_directory = temp_dir
+except Exception:
+    pass
+
+data = np.load(in_npz, allow_pickle=False)
+me = bpy.data.meshes.new("K3DUV")
+me.from_pydata(data["vertices"].tolist(), [], data["faces"].tolist())
+me.update()
+obj = bpy.data.objects.new("K3DUV", me)
+bpy.context.scene.collection.objects.link(obj)
+bpy.context.view_layer.objects.active = obj
+obj.select_set(True)
+me.uv_layers.new(name="UVMap")
+
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.uv.smart_project(
+    angle_limit=math.radians(66.0),
+    island_margin=0.0,
+    area_weight=0.0,
+    correct_aspect=True,
+    scale_to_bounds=False,
+)
+bpy.ops.uv.select_all(action="SELECT")
+bpy.ops.uv.pack_islands(
+    rotate=True,
+    rotate_method="ANY",
+    scale=True,
+    margin_method="ADD",
+    margin=0.0003,
+    shape_method="CONCAVE",
+)
+bpy.ops.object.mode_set(mode="OBJECT")
+
+me = obj.data
+n_loops = len(me.loops)
+n_polys = len(me.polygons)
+loop_v = np.empty(n_loops, dtype=np.int64)
+me.loops.foreach_get("vertex_index", loop_v)
+uv_flat = np.empty(n_loops * 2, dtype=np.float32)
+me.uv_layers.active.data.foreach_get("uv", uv_flat)
+uv_loops = np.clip(uv_flat.reshape(n_loops, 2), 0.0, 1.0)
+
+qu = np.round(uv_loops[:, 0] * 100000.0).astype(np.int64)
+qv = np.round(uv_loops[:, 1] * 100000.0).astype(np.int64)
+_, first_idx, inv = np.unique(
+    np.column_stack([loop_v, qu, qv]), axis=0, return_index=True, return_inverse=True
+)
+np.savez(
+    out_npz,
+    vmapping=loop_v[first_idx].astype(np.int64),
+    faces=inv.reshape(n_polys, 3).astype(np.int64),
+    uv=uv_loops[first_idx].astype(np.float32),
+)
+"""
+
+
+def _prepare_mesh_uv_blender(
+    source_mesh: trimesh.Trimesh,
+    resolution: int,
+    work_dir: str | Path | None = None,
+    *,
+    blender_path: str | None = None,
+    timeout_seconds: float = 180.0,
+) -> tuple[trimesh.Trimesh, dict[str, Any]]:
+    """Fast high-genus UV unwrap via Blender 4.1.1 SmartUV + CONCAVE island packing."""
+    from kandinsky3d.rendering.blender import resolve_blender
+    from kandinsky3d.uv_utils import (
+        UVPreparationError,
+        validate_preserved_surface,
+        validate_uv_atlas,
+    )
+
+    blender = resolve_blender(blender_path)
+    parent = Path(work_dir) if work_dir is not None else TMP_DIR
+    parent.mkdir(parents=True, exist_ok=True)
+    report: dict[str, Any] = {
+        "requested_method": "blender_smart_uv",
+        "timeout_seconds": float(timeout_seconds),
+    }
+
+    with tempfile.TemporaryDirectory(prefix="k3d-blender-uv-", dir=str(parent)) as tmp_str:
+        td = Path(tmp_str)
+        script_p = td / "smart_uv.py"
+        in_npz = td / "in.npz"
+        out_npz = td / "out.npz"
+        script_p.write_text(_BLENDER_SMART_UV_SCRIPT, encoding="utf-8")
+        np.savez(
+            in_npz,
+            vertices=np.asarray(source_mesh.vertices, dtype=np.float64),
+            faces=np.asarray(source_mesh.faces, dtype=np.int64),
+        )
+        env = os.environ.copy()
+        for k in ("TEMP", "TMP", "TMPDIR"):
+            env[k] = str(TMP_DIR)
+        try:
+            proc = subprocess.run(
+                [
+                    str(blender),
+                    "-b",
+                    "-noaudio",
+                    "--factory-startup",
+                    "--python-exit-code",
+                    "1",
+                    "-P",
+                    str(script_p),
+                    "--",
+                    str(in_npz),
+                    str(out_npz),
+                    str(TMP_DIR),
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                env=env,
+                timeout=float(timeout_seconds),
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise UVPreparationError(
+                f"Blender SmartUV timed out after {float(timeout_seconds):g}s"
+            ) from exc
+
+        if proc.returncode != 0 or not out_npz.is_file():
+            diag = (proc.stderr or proc.stdout or "no diagnostic output").strip()[-1200:]
+            raise UVPreparationError(f"Blender SmartUV failed (code {proc.returncode}): {diag}")
+
+        with np.load(out_npz, allow_pickle=False) as res:
+            vmapping = np.asarray(res["vmapping"], dtype=np.int64)
+            faces_out = np.asarray(res["faces"], dtype=np.int64)
+            uv_out = np.asarray(res["uv"], dtype=np.float32)
+
+    selected = source_mesh.copy()
+    selected.vertices = np.asarray(source_mesh.vertices)[vmapping]
+    selected.faces = faces_out
+    selected.visual = trimesh.visual.texture.TextureVisuals(uv=uv_out)
+
+    validation = validate_uv_atlas(selected, resolution)
+    report["validation"] = validation.metrics | {
+        "valid": validation.valid,
+        "reason": validation.reason,
+    }
+    if not validation.valid:
+        raise UVPreparationError(f"Blender SmartUV produced an invalid atlas: {validation.reason}")
+    report["selected_method"] = "blender_smart_uv"
+    report["surface_preservation"] = validate_preserved_surface(source_mesh, selected)
+    return selected, report
+
+
+def _prepare_mesh_uv_smart(
+    mesh: trimesh.Trimesh,
+    uv_res: int,
+    work_dir: str | Path,
+    *,
+    xatlas_timeout_seconds: float,
+    uv_method: str = "auto",
+    blender_path: str | None = None,
+) -> tuple[trimesh.Trimesh, dict[str, Any]]:
+    """Dispatch UV unwrapping (`auto` | `xatlas` | `blender_smart`) with validated fallback."""
+    from kandinsky3d.uv_utils import UVPreparationError, prepare_mesh_uv
+
+    method = str(uv_method or "auto").lower()
+    if method == "blender_smart":
+        return _prepare_mesh_uv_blender(mesh, uv_res, work_dir, blender_path=blender_path)
+    if method == "xatlas":
+        return prepare_mesh_uv(
+            mesh, uv_res, work_dir=work_dir, xatlas_timeout_seconds=float(xatlas_timeout_seconds)
+        )
+    if len(mesh.faces) > 180_000:
+        emit({
+            "type": "log",
+            "stream": "stdout",
+            "text": (
+                f"Сложная сетка ({len(mesh.faces):,} > 180k граней) — используем быструю "
+                "UV-развёртку Blender SmartUV + CONCAVE Pack..."
+            ),
+        })
+        return _prepare_mesh_uv_blender(mesh, uv_res, work_dir, blender_path=blender_path)
+    try:
+        return prepare_mesh_uv(
+            mesh, uv_res, work_dir=work_dir, xatlas_timeout_seconds=float(xatlas_timeout_seconds)
+        )
+    except UVPreparationError as exc:
+        emit({
+            "type": "log",
+            "stream": "stderr",
+            "text": (
+                f"xatlas не смог развернуть UV ({exc}); автоматический фолбэк на "
+                "Blender SmartUV + CONCAVE Pack..."
+            ),
+        })
+        return _prepare_mesh_uv_blender(mesh, uv_res, work_dir, blender_path=blender_path)
 
 
 def _file_sha256(path: Path) -> str:
@@ -1246,18 +1452,19 @@ class WorkerState:
         if not isinstance(mesh, trimesh.Trimesh) or not len(mesh.faces):
             raise ValueError("Не удалось загрузить треугольный меш.")
 
-        if len(mesh.faces) > 150_000:
-            emit({"type": "log", "stream": "stderr", "text": f"Предупреждение: в меше {len(mesh.faces):,} треугольников (>150k), xatlas UV может быть медленным!"})
-
         import kandinsky3d.texture_projection as tp
         from kandinsky3d.rendering.blender import render_six_view, resolve_blender
-        from kandinsky3d.uv_utils import prepare_mesh_uv
 
         uv_res = int(params["uv_resolution"])
         render_res = int(params["render_resolution"])
+        uv_method = str(params.get("uv_method") or "auto")
+        blender_cfg = settings.get("blender_path") or None
         save_sheets = bool(params.get("save_sheets", True))
         save_tex_latents = bool(params.get("save_tex_latents", True))
         cache_reused = False
+
+        if len(mesh.faces) > 150_000 and uv_method == "xatlas":
+            emit({"type": "log", "stream": "stderr", "text": f"Предупреждение: в меше {len(mesh.faces):,} треугольников (>150k), xatlas UV может быть медленным!"})
 
         orig_thresholds = tp.THRESHOLDS
         tp.THRESHOLDS = tuple(float(x) for x in params["cosine_thresholds"])
@@ -1277,10 +1484,15 @@ class WorkerState:
                     emit({"type": "stage", "stage": "rebake_def", "message": "Быстрый Re-bake DEF из кэша uv_prepared.glb + rendered_passes.npz..."})
                 else:
                     emit({"type": "stage", "stage": "rebake_def", "message": "Пересчет UV/Blender и повторная DEF-проекция..."})
-                    blender = resolve_blender(settings.get("blender_path") or None)
+                    blender = resolve_blender(blender_cfg)
                     with tempfile.TemporaryDirectory(prefix="k3d-rebake-", dir=str(TMP_DIR)) as tmp:
-                        prepared_mesh, uv_report = prepare_mesh_uv(
-                            mesh, uv_res, work_dir=tmp, xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                        prepared_mesh, uv_report = _prepare_mesh_uv_smart(
+                            mesh,
+                            uv_res,
+                            tmp,
+                            xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                            uv_method=uv_method,
+                            blender_path=blender_cfg,
                         )
                         rendered, normal_maps, position_maps = render_six_view(
                             prepared_mesh, tmp, blender_path=blender,
@@ -1326,11 +1538,48 @@ class WorkerState:
                 timings["rebake_def"] = round(time.perf_counter() - t0, 2)
                 tex_stats = _build_tex_stats(uv_report, observed, diagnostics, cache_reused=cache_reused)
             else:
-                # Prepare & validate RGBA conditioning image BEFORE loading the 25.24 GiB texture DiT
+                # 1. Prepare & validate RGBA conditioning image BEFORE loading the 25.24 GiB texture DiT
                 source_img = _prepare_tex_source_image(
                     image_path, params, settings, unload_geo_cb=self.unload_geo,
                 )
 
+                # 2. Fail-fast UV unwrap + Blender 6-view conditioning (or cache hit) BEFORE loading 25.24 GiB model
+                t0 = time.perf_counter()
+                cached = None
+                if mode == "rediffuse_tex":
+                    cached = _try_load_uv_render_cache(source_dir, mesh_sha256, uv_res, render_res)
+
+                if cached is not None:
+                    prepared_mesh, rendered, normal_maps, position_maps, uv_report = cached
+                    cache_reused = True
+                    emit({"type": "stage", "stage": "uv_blender", "message": "Повторное использование кэша uv_prepared.glb + rendered_passes.npz..."})
+                    timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
+                else:
+                    blender = resolve_blender(blender_cfg)
+                    emit({"type": "stage", "stage": "uv_blender", "message": "UV-развертка и рендер 6 ракурсов в Blender..."})
+                    with tempfile.TemporaryDirectory(prefix="k3d-tex-", dir=str(TMP_DIR)) as tmp:
+                        prepared_mesh, uv_report = _prepare_mesh_uv_smart(
+                            mesh,
+                            uv_res,
+                            tmp,
+                            xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
+                            uv_method=uv_method,
+                            blender_path=blender_cfg,
+                        )
+                        rendered, normal_maps, position_maps = render_six_view(
+                            prepared_mesh, tmp, blender_path=blender,
+                            resolution=render_res, timeout_seconds=float(params["render_timeout_seconds"]),
+                        )
+                    timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
+
+                _save_uv_render_cache(
+                    prepared_mesh, rendered, normal_maps, position_maps,
+                    mesh_sha256, uv_res, render_res, d_tex, d_lat,
+                )
+                artifacts["uv_prepared_glb"] = str(d_tex / "uv_prepared.glb")
+                artifacts["rendered_passes"] = str(d_lat / "rendered_passes.npz")
+
+                # 3. Now load Kandinsky3D-tex and configure pipeline overrides
                 pipe = self.ensure_tex(settings, params)
                 self._restore_tex_base_configs(pipe)
                 pipe.register_to_config(
@@ -1359,36 +1608,6 @@ class WorkerState:
                 )
 
                 source_img = pipe._prepare_source_image(source_img, remove_background=False)
-
-                t0 = time.perf_counter()
-                cached = None
-                if mode == "rediffuse_tex":
-                    cached = _try_load_uv_render_cache(source_dir, mesh_sha256, uv_res, render_res)
-
-                if cached is not None:
-                    prepared_mesh, rendered, normal_maps, position_maps, uv_report = cached
-                    cache_reused = True
-                    emit({"type": "stage", "stage": "uv_blender", "message": "Повторное использование кэша uv_prepared.glb + rendered_passes.npz..."})
-                    timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
-                else:
-                    blender = resolve_blender(settings.get("blender_path") or None)
-                    emit({"type": "stage", "stage": "uv_blender", "message": "UV-развертка (xatlas) и рендер 6 ракурсов в Blender..."})
-                    with tempfile.TemporaryDirectory(prefix="k3d-tex-", dir=str(TMP_DIR)) as tmp:
-                        prepared_mesh, uv_report = prepare_mesh_uv(
-                            mesh, uv_res, work_dir=tmp, xatlas_timeout_seconds=float(params["xatlas_timeout_seconds"]),
-                        )
-                        rendered, normal_maps, position_maps = render_six_view(
-                            prepared_mesh, tmp, blender_path=blender,
-                            resolution=render_res, timeout_seconds=float(params["render_timeout_seconds"]),
-                        )
-                    timings["uv_and_blender"] = round(time.perf_counter() - t0, 2)
-
-                _save_uv_render_cache(
-                    prepared_mesh, rendered, normal_maps, position_maps,
-                    mesh_sha256, uv_res, render_res, d_tex, d_lat,
-                )
-                artifacts["uv_prepared_glb"] = str(d_tex / "uv_prepared.glb")
-                artifacts["rendered_passes"] = str(d_lat / "rendered_passes.npz")
 
                 if bool(params["align_image_to_mesh"]):
                     source_img = pipe._align_image_to_depth(source_img, [item["depth"] for item in rendered], size=int(params["canvas_height"]) // 3)

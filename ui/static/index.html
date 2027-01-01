@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1" />
   <title>Kandinsky3D Studio — 3D Workspace</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%232dd4bf'/%3E%3Cstop offset='100%25' stop-color='%236366f1'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%230b0f19'/%3E%3Cpath d='M32 11L51 22v20L32 53 13 42V22z' fill='none' stroke='url(%23g)' stroke-width='4.5'/%3E%3Cpath d='M32 11v21m0 0l19-10M32 32L13 22' stroke='url(%23g)' stroke-width='3' opacity='.65'/%3E%3C/svg%3E" />
-  <link rel="stylesheet" href="/static/style.css?v=3.6" />
+  <link rel="stylesheet" href="/static/style.css?v=3.7" />
   <script type="importmap">
     {
       "imports": {
@@ -202,6 +202,38 @@
               <div class="field-label">Полигонов (лимит)</div>
               <input type="number" id="geo_n_faces" value="600000" step="50000" min="1000" />
             </div>
+          </div>
+        </div>
+
+        <!-- Auto-PBR & High-Poly Relief Methods 1 & 2 directly inside Stage 1 Create! -->
+        <div class="studio-block">
+          <div class="block-head">
+            <span>PBR Текстура &amp; High-Poly рельеф</span>
+            <button type="button" class="btn-link" id="btnGoTextureStage" title="Открыть полные настройки PBR для готовых моделей">Вкладка «Текстура» →</button>
+          </div>
+          <label class="switch-label">
+            <input type="checkbox" id="geoAutoChainPbr" />
+            <span><b>Сразу запечь PBR-текстуру после 3D</b> <span class="hint">(авто-цикл)</span></span>
+          </label>
+          <div id="geoAutoPbrOptions" class="sub-box" style="display:flex;flex-direction:column;gap:6px;padding:8px 9px">
+            <div class="field">
+              <div class="field-label">Качество PBR (при авто-цикле)</div>
+              <select id="geoAutoTexPreset">
+                <option value="tex_balanced_2k">✦ Стандарт 2K (~90с)</option>
+                <option value="tex_hero_2k">👑 Hero 2K — 35 шагов (~125с)</option>
+                <option value="tex_ultra_4k" selected>💎 Ультра 4K — 4096×4096 (~200с)</option>
+                <option value="tex_metal_armor">⚙ Металл и доспехи 2K</option>
+                <option value="tex_organic_face">🧬 Лицо и органика 2K</option>
+              </select>
+            </div>
+            <label class="switch-label" title="Запекает 4K карту нормалей (OpenGL +Y) с High-Poly скульпта в лёгкий ~120k .glb">
+              <input type="checkbox" id="geoChainMethod1Normal" checked />
+              <span><b>★ Метод 1 · +4K Normal Map</b> <span class="hint">(игры / WebGL)</span></span>
+            </label>
+            <label class="switch-label" title="Бесшовно переносит 4K UV и PBR-карты прямо на оригинальную 1.5M геометрию без упрощения полигонов">
+              <input type="checkbox" id="geoChainMethod2Highpoly" />
+              <span><b>💎 Метод 2 · High-Poly 1.5M PBR</b> <span class="hint">(кино / макро)</span></span>
+            </label>
           </div>
         </div>
 
@@ -626,6 +658,14 @@
                 <div class="field"><div class="field-label">render t/o</div><input type="number" id="tex_render_timeout_seconds" value="600" /></div>
                 <div class="field"><div class="field-label">xatlas t/o</div><input type="number" id="tex_xatlas_timeout_seconds" value="300" /></div>
               </div>
+              <div class="field">
+                <div class="field-label">Метод UV-развёртки</div>
+                <select id="tex_uv_method">
+                  <option value="auto" selected>Авто (xatlas → Blender SmartUV)</option>
+                  <option value="xatlas">xatlas (строго)</option>
+                  <option value="blender_smart">Blender SmartUV (~3с, high-genus)</option>
+                </select>
+              </div>
               <div class="field-row">
                 <label class="switch-label"><input type="checkbox" id="tex_save_tex_latents" checked /> <span>Кэш UV + passes</span></label>
                 <label class="switch-label"><input type="checkbox" id="tex_save_sheets" checked /> <span>6-view листы</span></label>
@@ -801,7 +841,7 @@
               <span class="ss-meta" id="slotMeta_pbr_normal">—</span>
             </button>
             <button class="stage-slot-btn hidden" data-slot="pbr_highpoly" id="slotBtn_pbr_highpoly" title="Метод 2: Честная High-Poly 1.5M геометрия + 4K PBR">
-              <span class="ss-name">PBR 1.5M</span>
+              <span class="ss-name">High-Poly</span>
               <span class="ss-meta" id="slotMeta_pbr_highpoly">—</span>
             </button>
           </div>
@@ -1390,6 +1430,6 @@
 </div>
 
 <div class="toast-wrap" id="toastWrap"></div>
-<script type="module" src="/static/app.js?v=3.6"></script>
+<script type="module" src="/static/app.js?v=3.7"></script>
 </body>
 </html>

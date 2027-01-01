@@ -1,4 +1,4 @@
-import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.6';
+import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=3.7';
 
 const $ = (id) => document.getElementById(id);
 
@@ -924,6 +924,14 @@ function renderRightAssetRail() {
       const thumb = j.urls?.thumb || j.urls?.canvas_preview || j.urls?.input_image || '';
       const ms = j.mesh_stats?.textured || j.mesh_stats?.detail || j.mesh_stats?.coarse || {};
       const isAct = state.currentJob?.job_id === j.job_id;
+      const runVariantChips = [];
+      if (j.urls?.textured_normal_glb) {
+        runVariantChips.push(`<button type="button" class="slot-chip has-norm" data-rail-job-slot="${escHtml(j.job_id)}:pbr_normal" title="Открыть Метод 1: PBR + 4K Normal Map">★ +4K Norm</button>`);
+      }
+      if (j.urls?.highpoly_textured_glb) {
+        const hfc = j.highpoly_pbr_stats?.high_faces ? ` ${fmtFaces(j.highpoly_pbr_stats.high_faces)}` : ' 1.5M';
+        runVariantChips.push(`<button type="button" class="slot-chip has-hp" data-rail-job-slot="${escHtml(j.job_id)}:pbr_highpoly" title="Открыть Метод 2: Честная High-Poly сетка + 4K PBR">💎 PBR${hfc}</button>`);
+      }
       return `<div class="rail-card ${isAct ? 'active' : ''}" data-rail-job="${escHtml(j.job_id)}">
         <div class="rc-media">
           ${thumb ? `<img src="${escHtml(thumb)}" alt="${escHtml(j.title)}" />` : ''}
@@ -935,15 +943,24 @@ function renderRightAssetRail() {
         <div class="rc-body">
           <div class="rc-title">${escHtml(j.title || j.job_id)}</div>
           <div class="rc-sub"><span>📁 ${escHtml(j.project)}</span><span>${fmtFaces(ms.faces)} △${j.timings?.total ? ` · ${Math.round(j.timings.total)}с` : ''}</span></div>
+          ${runVariantChips.length ? `<div class="rc-slots">${runVariantChips.join('')}</div>` : ''}
         </div>
       </div>`;
     }).join('') : '<div class="hint" style="text-align:center;padding:24px 8px">Запуски не найдены</div>';
 
     wrap.querySelectorAll('[data-rail-job]').forEach(el => {
       el.addEventListener('click', (e) => {
-        if (e.target.closest('[data-rail-job-ab]')) return;
+        if (e.target.closest('button')) return;
         const j = findJobById(el.dataset.railJob);
         if (j) openJob(j, findModelForJob(j.job_id));
+      });
+    });
+    wrap.querySelectorAll('[data-rail-job-slot]').forEach(btn => {
+      btn.addEventListener('click', async (e) => {
+        e.stopPropagation();
+        const [jid, slot] = btn.dataset.railJobSlot.split(':');
+        const j = findJobById(jid);
+        if (j) await openJob(j, findModelForJob(jid), slot);
       });
     });
     wrap.querySelectorAll('[data-rail-job-ab]').forEach(btn => {
@@ -981,14 +998,27 @@ function renderRightAssetRail() {
   wrap.innerHTML = models.map(m => {
     const isAct = state.currentModel?.model_id === m.model_id;
     const slots = m.slots || {};
-    const chips = [
+    const pv = m.pbr_variants || {};
+    const texVer = (m.versions || []).find(v => v.kind === 'tex');
+    const hasNorm = Boolean(pv.normal_4k?.url || texVer?.urls?.textured_normal_glb);
+    const hasHp = Boolean(pv.highpoly_4k?.url || texVer?.urls?.highpoly_textured_glb);
+    const hpFaces = pv.highpoly_4k?.faces || texVer?.highpoly_pbr_stats?.high_faces || slots.detail?.faces || 0;
+
+    const baseChips = [
       ['detail', 'Detail'],
       ['redecode', 'Ретопо'],
       ['textured', 'PBR'],
     ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
       const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
       return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-rail-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
-    }).join('');
+    });
+    if (hasNorm) {
+      baseChips.push(`<button type="button" class="slot-chip has-norm" data-rail-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: Оптимизированная сетка + 4K Normal Map с High-Poly">★ +4K Norm</button>`);
+    }
+    if (hasHp) {
+      baseChips.push(`<button type="button" class="slot-chip has-hp" data-rail-slot="${escHtml(m.model_id)}:pbr_highpoly" title="Метод 2: Честная High-Poly геометрия + 4K PBR">💎 PBR ${fmtFaces(hpFaces) || '1.5M'}</button>`);
+    }
+    const chips = baseChips.join('');
     const vCount = m.version_count || (m.versions || []).length;
 
     return `<div class="rail-card ${isAct ? 'active' : ''}" data-rail-model="${escHtml(m.model_id)}">
@@ -1317,6 +1347,21 @@ function bindUI() {
     toast('Подставлен меш активной модели', 'ok');
   });
 
+  // Sync Stage 1 Create -> Texture quick jump & High-Poly checkboxes
+  $('btnGoTextureStage')?.addEventListener('click', () => switchStage('texture'));
+  $('geoChainMethod1Normal')?.addEventListener('change', (e) => {
+    if ($('tex_bake_normal_from_highpoly')) $('tex_bake_normal_from_highpoly').checked = e.target.checked;
+  });
+  $('geoChainMethod2Highpoly')?.addEventListener('change', (e) => {
+    if ($('tex_export_highpoly_pbr')) $('tex_export_highpoly_pbr').checked = e.target.checked;
+  });
+  $('tex_bake_normal_from_highpoly')?.addEventListener('change', (e) => {
+    if ($('geoChainMethod1Normal')) $('geoChainMethod1Normal').checked = e.target.checked;
+  });
+  $('tex_export_highpoly_pbr')?.addEventListener('change', (e) => {
+    if ($('geoChainMethod2Highpoly')) $('geoChainMethod2Highpoly').checked = e.target.checked;
+  });
+
   // Primary Run CTAs
   $('btnRunGeo').addEventListener('click', runGeo);
   $('btnRunRefine').addEventListener('click', runRefineStage);
@@ -1524,8 +1569,13 @@ function bindUI() {
     b.addEventListener('click', () => switchMeshSlot(b.dataset.slot));
   });
   $('vbarVersionSelect').addEventListener('change', (e) => {
-    const j = findJobById(e.target.value);
-    if (j) openJob(j, state.currentModel);
+    const val = e.target.value;
+    if (val.startsWith('slot:')) {
+      switchMeshSlot(val.slice(5));
+      return;
+    }
+    const j = findJobById(val);
+    if (j) openJob(j, state.currentModel, j.kind === 'tex' ? 'textured' : null);
   });
   $('btnOpenActiveInspector').addEventListener('click', () => {
     if (state.currentModel) openModelInspector(state.currentModel, state.currentJob?.job_id);
@@ -1744,20 +1794,59 @@ async function runGeo() {
   if (!['redecode', 'detail_from_coarse', 'detail_from_coarse_latents'].includes(params.mode) && !state.geoImagePath) {
     return toast('Перетащите входное изображение или выберите пример!', 'err');
   }
+  const proj = $('geo_project').value.trim() || 'default';
+  const titleTxt = $('geo_title').value.trim();
+  const autoPbr = Boolean($('geoAutoChainPbr')?.checked) && params.mode === 'full';
+
+  if (autoPbr) {
+    const texPresetKey = $('geoAutoTexPreset')?.value || 'tex_ultra_4k';
+    const presetDefaults = state.bootstrap?.presets_tex?.[texPresetKey]?.params || {};
+    const mergedTexParams = {
+      ...(state.bootstrap?.defaults_tex || {}),
+      ...presetDefaults,
+      mode: 'full',
+      remove_background: Boolean(params.remove_background),
+      bake_normal_from_highpoly: Boolean($('geoChainMethod1Normal')?.checked ?? true),
+      export_highpoly_pbr: Boolean($('geoChainMethod2Highpoly')?.checked ?? false),
+    };
+    state.bufferedJobEvents = [];
+    state.chainedNextAction = {
+      type: 'auto_pbr_after_geo',
+      awaitingPostResponse: true,
+      expectedJobId: '',
+      texParams: mergedTexParams,
+      texPreset: texPresetKey,
+      imagePath: state.geoImagePath,
+      project: proj,
+      title: titleTxt ? `${titleTxt} — PBR` : '',
+    };
+  }
+
   try {
-    setBusyUI(true, 'Запуск генерации 3D...');
-    await api('/api/geo/run', {
+    setBusyUI(true, autoPbr ? 'Шаг 1: Генерация 3D (далее авто-PBR)...' : 'Запуск генерации 3D...');
+    const res = await api('/api/geo/run', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         image_path: state.geoImagePath,
-        project: $('geo_project').value.trim() || 'default',
-        title: $('geo_title').value.trim(),
+        project: proj,
+        title: titleTxt,
         preset: $('geoPreset').value,
         params,
       }),
     });
+    if (autoPbr && state.chainedNextAction?.type === 'auto_pbr_after_geo') {
+      state.chainedNextAction.expectedJobId = res.job_id || '';
+      state.chainedNextAction.awaitingPostResponse = false;
+      const queued = state.bufferedJobEvents.splice(0);
+      for (const qEv of queued) handleEvent(qEv);
+    }
   } catch (e) {
+    if (state.chainedNextAction?.type === 'auto_pbr_after_geo') {
+      state.chainedNextAction = null;
+      const queued = state.bufferedJobEvents.splice(0);
+      for (const qEv of queued) handleEvent(qEv);
+    }
     setBusyUI(false, 'Ошибка');
     toast(e.message, 'err');
   }
@@ -1967,6 +2056,72 @@ function handleEvent(ev) {
       state.bufferedJobEvents.push(ev);
       return;
     }
+    // Check if Stage 1 Create -> Auto-PBR chain is pending!
+    if (
+      next?.type === 'auto_pbr_after_geo' &&
+      Boolean(next.expectedJobId) &&
+      next.expectedJobId === ev.job?.job_id &&
+      ev.job?.kind === 'geo'
+    ) {
+      const geoFaces = ev.job?.mesh_stats?.detail?.faces || 0;
+      if (geoFaces > 180000 && ev.job?.has_detail_latents) {
+        // High-poly Geo (>180k): insert fast ~12s 100k Retopo before PBR, then bake Method 1/2 from 1.5M!
+        const retopoChain = {
+          type: 'tex_after_redecode',
+          awaitingPostResponse: true,
+          expectedJobId: '',
+          texParams: next.texParams,
+          texPreset: next.texPreset,
+          imagePath: next.imagePath,
+          project: next.project,
+          title: next.title,
+        };
+        state.bufferedJobEvents = [];
+        state.chainedNextAction = retopoChain;
+        setBusyUI(true, 'Шаг 2/3: Авто-ретопо 100k перед PBR (~12с)...');
+        api('/api/geo/run', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            project: next.project,
+            title: `${ev.job.title || next.project} — 100k (под PBR)`,
+            source_job_id: ev.job.job_id,
+            preset: 'redecode_for_tex_100k',
+            params: { mode: 'redecode', source_job_id: ev.job.job_id, n_faces: 100000 },
+          }),
+        }).then(r => {
+          retopoChain.expectedJobId = r.job_id || '';
+          retopoChain.awaitingPostResponse = false;
+          const q = state.bufferedJobEvents.splice(0);
+          for (const qEv of q) handleEvent(qEv);
+        }).catch(err => {
+          state.chainedNextAction = null;
+          setBusyUI(false, 'Ошибка');
+          toast(err.message, 'err');
+        });
+        return;
+      }
+      // Already <=180k: proceed straight to PBR!
+      state.chainedNextAction = null;
+      setBusyUI(true, 'Шаг 2/2: Генерация PBR-текстуры...');
+      api('/api/tex/run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          image_path: next.imagePath,
+          source_job_id: ev.job.job_id,
+          project: next.project,
+          title: next.title,
+          preset: next.texPreset,
+          params: { ...next.texParams, mode: 'full', source_job_id: ev.job.job_id },
+        }),
+      }).catch(err => {
+        setBusyUI(false, 'Ошибка');
+        toast(err.message, 'err');
+      });
+      return;
+    }
+
     // Check if chained Step 2 (PBR after 100k Auto-Retopo) is pending for this exact job_id!
     if (
       next?.type === 'tex_after_redecode' &&
@@ -2106,14 +2261,37 @@ function updateVersionSwitcherBar(job, model) {
   const vSel = $('vbarVersionSelect');
   vSel.innerHTML = '';
   const versions = m?.versions?.length ? m.versions : (job ? [job] : []);
+  const pbrVarsTop = m?.pbr_variants || {};
+  const texVerTop = versions.find(v => v.kind === 'tex');
+  if (pbrVarsTop.normal_4k?.url || texVerTop?.urls?.textured_normal_glb) {
+    const opt = document.createElement('option');
+    opt.value = 'slot:pbr_normal';
+    const fc = pbrVarsTop.normal_4k?.faces || texVerTop?.mesh_stats?.textured?.faces || 0;
+    opt.textContent = `★ Метод 1: PBR + 4K Normal · ${fmtFaces(fc)}`;
+    vSel.appendChild(opt);
+  }
+  if (pbrVarsTop.highpoly_4k?.url || texVerTop?.urls?.highpoly_textured_glb) {
+    const opt = document.createElement('option');
+    opt.value = 'slot:pbr_highpoly';
+    const fc = pbrVarsTop.highpoly_4k?.faces || texVerTop?.highpoly_pbr_stats?.high_faces || 0;
+    opt.textContent = `💎 Метод 2: PBR High-Poly · ${fmtFaces(fc) || '1.5M'}`;
+    vSel.appendChild(opt);
+  }
   for (const v of versions) {
     const opt = document.createElement('option');
     opt.value = v.job_id;
     const ms = v.mesh_stats?.textured || v.mesh_stats?.detail || v.mesh_stats?.coarse || {};
-    opt.textContent = `${roleLabel(v.stage_role || v.mode)} · ${fmtFaces(ms.faces)}`;
+    const lbl = v.kind === 'tex' ? 'PBR (База без Normal)' : roleLabel(v.stage_role || v.mode);
+    opt.textContent = `${lbl} · ${fmtFaces(ms.faces)}`;
     vSel.appendChild(opt);
   }
-  if (job?.job_id) vSel.value = job.job_id;
+  if (state.activeSlot === 'pbr_normal' && [...vSel.options].some(o => o.value === 'slot:pbr_normal')) {
+    vSel.value = 'slot:pbr_normal';
+  } else if (state.activeSlot === 'pbr_highpoly' && [...vSel.options].some(o => o.value === 'slot:pbr_highpoly')) {
+    vSel.value = 'slot:pbr_highpoly';
+  } else if (job?.job_id) {
+    vSel.value = job.job_id;
+  }
 
   const cmpSel = $('vbarCompareBSelect');
   cmpSel.innerHTML = '<option value="">Окно B (авто)</option>';
@@ -2242,9 +2420,10 @@ async function openUnifiedModel(model, preferSlotOrJobId = null) {
   let targetJob = null;
   let preferSlot = null;
 
-  if (preferSlotOrJobId && ['coarse', 'detail', 'redecode', 'textured'].includes(preferSlotOrJobId)) {
+  if (preferSlotOrJobId && ['coarse', 'detail', 'redecode', 'textured', 'pbr_normal', 'pbr_highpoly'].includes(preferSlotOrJobId)) {
     preferSlot = preferSlotOrJobId;
-    const slotInfo = model.slots?.[preferSlot];
+    const baseSlotKey = ['pbr_normal', 'pbr_highpoly'].includes(preferSlot) ? 'textured' : preferSlot;
+    const slotInfo = model.slots?.[baseSlotKey];
     if (slotInfo?.job_id) targetJob = findJobById(slotInfo.job_id);
   } else if (preferSlotOrJobId) {
     targetJob = findJobById(preferSlotOrJobId);
@@ -2292,6 +2471,7 @@ async function openJob(job, model = null, preferSlot = null) {
     }
 
     state.activeSlot = targetSlot;
+    syncTopVersionSelectSlot(job?.job_id);
     document.querySelectorAll('#meshSlotSwitch [data-slot]').forEach(b => b.classList.toggle('active-pill', b.dataset.slot === targetSlot));
     await loadPrimaryMesh(jobUrl, `${roleLabel(targetSlot)}`, jobStats);
     if (state.splitEnabled) await loadSecondaryComparison();
@@ -2363,6 +2543,18 @@ function renderDrawerParams(job) {
     <div class="param-kv-grid">${entries}</div>`;
 }
 
+function syncTopVersionSelectSlot(fallbackJobId = '') {
+  const vSel = $('vbarVersionSelect');
+  if (!vSel) return;
+  if (state.activeSlot === 'pbr_normal' && [...vSel.options].some(o => o.value === 'slot:pbr_normal')) {
+    vSel.value = 'slot:pbr_normal';
+  } else if (state.activeSlot === 'pbr_highpoly' && [...vSel.options].some(o => o.value === 'slot:pbr_highpoly')) {
+    vSel.value = 'slot:pbr_highpoly';
+  } else if (fallbackJobId && [...vSel.options].some(o => o.value === fallbackJobId)) {
+    vSel.value = fallbackJobId;
+  }
+}
+
 async function switchMeshSlot(slot) {
   const item = state.meshSlots[slot];
   if (!item) return;
@@ -2374,6 +2566,8 @@ async function switchMeshSlot(slot) {
     renderDrawerPreviews(item.job);
     renderDrawerParams(item.job);
     if (item.job.repro) $('reproBox').textContent = item.job.repro;
+  } else {
+    syncTopVersionSelectSlot(state.currentJob?.job_id);
   }
   await loadPrimaryMesh(item.url, item.label || slot.toUpperCase(), item.stats);
   syncContextualStagesWithActiveModel();
@@ -2551,7 +2745,13 @@ async function refreshUnifiedModelsLibrary(seq = ++state.libRefreshSeq) {
   grid.innerHTML = models.map(m => {
     const thumb = m.thumb_url || '';
     const slots = m.slots || {};
-    const slotButtons = [
+    const pv = m.pbr_variants || {};
+    const texVer = (m.versions || []).find(v => v.kind === 'tex');
+    const hasNorm = Boolean(pv.normal_4k?.url || texVer?.urls?.textured_normal_glb);
+    const hasHp = Boolean(pv.highpoly_4k?.url || texVer?.urls?.highpoly_textured_glb);
+    const hpFaces = pv.highpoly_4k?.faces || texVer?.highpoly_pbr_stats?.high_faces || slots.detail?.faces || 0;
+
+    const chipsArr = [
       ['coarse', 'Coarse'],
       ['detail', 'Detail'],
       ['redecode', 'Ретопо'],
@@ -2559,7 +2759,14 @@ async function refreshUnifiedModelsLibrary(seq = ++state.libRefreshSeq) {
     ].filter(([k]) => slots[k]?.url).map(([k, lbl]) => {
       const fc = slots[k].faces ? ` ${fmtFaces(slots[k].faces)}` : '';
       return `<button type="button" class="slot-chip ${k === 'textured' ? 'has-pbr' : 'has-geo'}" data-model-slot="${escHtml(m.model_id)}:${k}">${lbl}${fc}</button>`;
-    }).join('');
+    });
+    if (hasNorm) {
+      chipsArr.push(`<button type="button" class="slot-chip has-norm" data-model-slot="${escHtml(m.model_id)}:pbr_normal" title="Метод 1: PBR + 4K Normal Map">★ +4K Norm</button>`);
+    }
+    if (hasHp) {
+      chipsArr.push(`<button type="button" class="slot-chip has-hp" data-model-slot="${escHtml(m.model_id)}:pbr_highpoly" title="Метод 2: Честная High-Poly сетка + 4K PBR">💎 PBR ${fmtFaces(hpFaces) || '1.5M'}</button>`);
+    }
+    const slotButtons = chipsArr.join('');
 
     const stars = [1, 2, 3, 4, 5].map(n => `<span class="${(m.rating || 0) >= n ? 'on' : ''}" data-model-rate="${escHtml(m.model_id)}:${n}">★</span>`).join('');
     const vCount = m.version_count || (m.versions || []).length;

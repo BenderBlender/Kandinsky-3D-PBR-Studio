@@ -972,6 +972,8 @@ details.sec[open] > summary { border-bottom: 1px solid var(--border); }
 }
 .slot-chip:hover { border-color: var(--accent); color: #fff; }
 .slot-chip.has-pbr { border-color: rgba(34, 197, 94, 0.42); color: #86efac; background: rgba(34, 197, 94, 0.09); }
+.slot-chip.has-norm { border-color: rgba(245, 158, 11, 0.52); color: #fde68a; background: rgba(245, 158, 11, 0.13); }
+.slot-chip.has-hp { border-color: rgba(168, 85, 247, 0.52); color: #e9d5ff; background: rgba(168, 85, 247, 0.14); }
 .slot-chip.has-geo { border-color: rgba(56, 189, 248, 0.35); color: #bae6fd; background: rgba(56, 189, 248, 0.08); }
 .lib-card-footer { margin-top: auto; display: flex; flex-direction: column; gap: 7px; }
 .lib-stars { display: inline-flex; gap: 2px; cursor: pointer; font-size: 13px; color: var(--text-muted); }

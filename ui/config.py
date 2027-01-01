@@ -230,6 +230,7 @@ DEFAULT_TEX_PARAMS: dict[str, Any] = {
     "stochastic_sampling": False,
     "render_timeout_seconds": 600,
     "xatlas_timeout_seconds": 300,
+    "uv_method": "auto",  # auto | xatlas | blender_smart
     # DEF projection (100% hidden)
     "view_weights": [1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
     "conflict_threshold": 0.25,
