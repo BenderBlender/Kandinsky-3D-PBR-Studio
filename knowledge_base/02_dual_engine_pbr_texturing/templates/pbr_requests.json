@@ -1,0 +1,59 @@
+{
+  "supertex_4k": {
+    "endpoint": "POST /api/tex/run",
+    "body": {
+      "project": "my_asset",
+      "source_job_id": "<REDECODE_100K_JOB_ID>",
+      "preset": "tex_supertex_4k",
+      "params": {
+        "seed": 42,
+        "bake_normal_from_highpoly": true,
+        "bake_ao_cavity": true
+      }
+    }
+  },
+  "ultratex_hero_turnaround_4view": {
+    "endpoint": "POST /api/ultratex/run",
+    "body": {
+      "project": "my_asset",
+      "source_job_id": "<REDECODE_100K_JOB_ID>",
+      "preset": "ultratex_hero_4k",
+      "image_path": "M:\\path\\to\\front.png",
+      "side_image_paths": [
+        "M:\\path\\to\\right_90.png",
+        "M:\\path\\to\\back_180.png",
+        "M:\\path\\to\\left_270.png"
+      ],
+      "params": {
+        "seed": 42,
+        "bake_normal_from_highpoly": true,
+        "bake_ao_cavity": true
+      }
+    }
+  },
+  "ultratex_8k_ultra": {
+    "endpoint": "POST /api/ultratex/run",
+    "body": {
+      "project": "my_asset",
+      "source_job_id": "<GEO_JOB_ID>",
+      "preset": "ultratex_ultra_8k",
+      "params": {
+        "seed": 42,
+        "bake_ao_cavity": true
+      }
+    }
+  },
+  "fast_rebake_def": {
+    "endpoint": "POST /api/tex/run",
+    "body": {
+      "project": "my_asset",
+      "source_job_id": "<PRIOR_TEX_JOB_ID>",
+      "preset": "tex_rebake_def",
+      "params": {
+        "mode": "rebake_def",
+        "source_job_id": "<PRIOR_TEX_JOB_ID>",
+        "conflict_threshold": 0.18
+      }
+    }
+  }
+}

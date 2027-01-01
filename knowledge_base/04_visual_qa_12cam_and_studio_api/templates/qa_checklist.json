@@ -1,0 +1,10 @@
+{
+  "checks": [
+    "preview/clay_sheet.png or pbr_sheet.png rendered on CPU Cycles (0 VRAM)",
+    "12-camera inspection_sheet.png checked (8 azimuths + top +75 + bottom -30 + 2 macro)",
+    "Bottom view checked for dark Lab shadow collapse or floating artifacts",
+    "Back and side seams checked in Flat Color and PBR",
+    "Normals and UV checker inspected for stretching or flipped islands",
+    "metadata.json metrics recorded in EXPERIMENTS_LOG.md"
+  ]
+}

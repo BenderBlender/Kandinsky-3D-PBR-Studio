@@ -257,6 +257,9 @@ Kandinsky-3D-PBR-Studio/
 ├── studio_settings.example.json
 ├── README_STUDIO.md           # Краткое операционное руководство
 ├── README_AGENTS.md           # Справочник HTTP API для AI-агентов и скриптов
+├── AGENTS.md / CLAUDE.md      # Корневые правила проекта и роутер скиллов
+├── knowledge_base/            # База знаний (INDEX.md, 00_Knowledge_Base_Guide_RU.pdf, 5 скиллов, _build_pdfs.mjs)
+├── search_project_memory.bat  # Быстрый поиск по локальной памяти проекта (Funes-Pro, offline CPU)
 └── KANDINSKY3D_AUDIT.md       # Отчёт полного R2-аудита пакета kandinsky3d==0.1.1
 ```
 

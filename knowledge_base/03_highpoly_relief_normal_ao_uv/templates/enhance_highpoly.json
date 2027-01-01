@@ -1,0 +1,13 @@
+{
+  "enhance_existing_tex_job": {
+    "endpoint": "POST /api/tex/enhance_highpoly",
+    "body": {
+      "job_id": "<TEX_JOB_ID>",
+      "highpoly_job_id": "<ULTRA_1_5M_JOB_ID>",
+      "bake_normal_from_highpoly": true,
+      "export_highpoly_pbr": true,
+      "bake_ao_cavity": true,
+      "normal_resolution": 4096
+    }
+  }
+}

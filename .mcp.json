@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "kandinsky3d-geo-funes": {
+      "type": "stdio",
+      "command": "C:/Python310/python.exe",
+      "args": [
+        "-B",
+        "-X",
+        "utf8",
+        "M:/Neyrosety/Kandinsky3D-geo/tools/funes_pro_mcp.py"
+      ]
+    }
+  }
+}

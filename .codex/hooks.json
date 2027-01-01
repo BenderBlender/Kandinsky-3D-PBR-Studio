@@ -1,0 +1,17 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:/Python310/python.exe -B -X utf8 \"M:/Neyrosety/Kandinsky3D-geo/tools/funes_pro_hook.py\" --harness codex",
+            "commandWindows": "C:\\Python310\\python.exe -B -X utf8 \"M:\\Neyrosety\\Kandinsky3D-geo\\tools\\funes_pro_hook.py\" --harness codex",
+            "timeout": 15,
+            "statusMessage": "Indexing turn into Kandinsky3D-geo Funes-Pro memory"
+          }
+        ]
+      }
+    ]
+  }
+}

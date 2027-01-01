@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · Скилл 05 · Локальная память Funes-Pro</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 9.2pt; line-height: 1.42; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #1e40af 100%); color: #f8fafc; padding: 14px 18px; border-radius: 10px; margin-bottom: 11px; }
+  .hero .kicker { font-size: 7.8pt; letter-spacing: 1.2px; text-transform: uppercase; color: #93c5fd; font-weight: 700; margin-bottom: 3px; }
+  .hero h1 { margin: 0 0 5px 0; font-size: 16pt; }
+  .hero p { margin: 0; color: #e2e8f0; font-size: 9.1pt; }
+  h2 { font-size: 11.2pt; color: #1e3a8a; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 10px 0 6px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 8px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; break-inside: avoid; }
+  .card.warn { border-color: #f59e0b; background: #fffbeb; }
+  .card.ok { border-color: #16a34a; background: #f0fdf4; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 9px 0; font-size: 8.1pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  code { font-family: 'Consolas', monospace; font-size: 7.7pt; background: #f1f5f9; padding: 0.5px 3px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.2); color: #fff; }
+  pre { font-family: 'Consolas', monospace; font-size: 7.9pt; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px 10px; white-space: pre-wrap; break-inside: avoid; }
+  ul { margin: 3px 0 3px 16px; padding: 0; }
+  li { margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio v4.0 · База знаний · Скилл #05 · ACTIVE v1.0</div>
+  <h1>Автономная локальная память <code>Funes-Pro</code></h1>
+  <p>Проектно-локальный offline-архив чатов <strong>строго внутри <code>M:\Neyrosety\Kandinsky3D-geo\work\funes\</code></strong> (<code>funes 1.16.0</code>, RU+EN, 0 МБ VRAM, 0 записей на диск <code>C:</code>).</p>
+</div>
+
+<div class="grid2">
+  <div class="card ok">
+    <strong>Зачем нужна память</strong>
+    <ul>
+      <li>Ищет прошлые отладки, сиды, причины отказов и решения между чатами.</li>
+      <li>Общая база для Antigravity, Codex CLI и Claude Code.</li>
+      <li>Автозапись по <code>Stop</code>-хуку в фоне (бюджетный режим 60 с).</li>
+      <li>Переживает переустановку IDE и Windows на <code>C:</code>.</li>
+    </ul>
+  </div>
+  <div class="card warn">
+    <strong>Железный закон приоритета</strong>
+    <ul>
+      <li>Актуальные пресеты, VRAM-ограничения и API живут <strong>только</strong> в <code>AGENTS.md</code>, <code>knowledge_base/INDEX.md</code> и <code>README_AGENTS.md</code>.</li>
+      <li>MCP-прокси ставит баннер свежести и метку <code>⚠ СТАРШЕ AGENTS.md</code>.</li>
+      <li>Запрещён прямой запуск <code>funes.exe</code> вне <code>tools\funes_pro.py</code>.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>1. Измеренные параметры установки (2027-01-01)</h2>
+<table>
+  <thead><tr><th>Компонент</th><th>Путь / значение</th><th>Статус</th></tr></thead>
+  <tbody>
+    <tr><td>Движок</td><td><code>work\funes\bin\funes.exe</code> (<code>funes 1.16.0</code>)</td><td>SHA-256 проверен, <code>shared_engine: false</code></td></tr>
+    <tr><td>Модели поиска (offline)</td><td><code>intfloat/multilingual-e5-small</code> + <code>gte-reranker-modernbert-base</code></td><td><code>2 179 489 154 B</code> (<code>2.03 GiB</code>)</td></tr>
+    <tr><td>База чатов</td><td><code>work\funes\home\memory\chunks.lance\</code></td><td><code>34</code> сессии, <code>27 119</code> чанков</td></tr>
+    <tr><td>Изоляция <code>C:</code></td><td><code>C:\Users\Djonny_Work\.funes</code></td><td><strong>Отсутствует (<code>false</code>)</strong></td></tr>
+    <tr><td>MCP-серверы</td><td><code>kandinsky3d-geo-funes_funes</code> (AGY) · <code>kandinsky3d_geo_funes</code> (Codex) · <code>kandinsky3d-geo-funes</code> (Claude)</td><td>Единый скилл без дублирования</td></tr>
+  </tbody>
+</table>
+
+<h2>2. Команды запуска и диагностики</h2>
+<pre>REM Поиск для человека (двойной клик или из терминала)
+search_project_memory.bat "UltraTex FLUX.2 8K"
+
+REM Диагностика здоровья и изоляции (exit 0)
+C:\Python310\python.exe -B -X utf8 tools\funes_pro.py doctor
+
+REM Приватный экспорт текстовых спулов (без моделей 2 GB)
+C:\Python310\python.exe -B -X utf8 tools\funes_pro.py export "M:\Backups\Kandinsky3D_Funes"</pre>
+
+<h2>3. Семь инженерных защит <code>Funes-Pro</code></h2>
+<ul>
+  <li>Раздельные JSON-ответы <code>Stop</code>-хука: <code>agy</code> (<code>{"decision":"stop"}</code>), <code>codex</code> (<code>{}</code>), <code>claude</code> (пустой stdout).</li>
+  <li>Единственный <code>SKILL.md</code> в <code>.agents\skills\kandinsky3d-geo-funes\</code> (без дубля внутри плагина).</li>
+  <li>Принудительная изоляция <code>FUNES_HOME</code>, <code>HF_HOME</code>, <code>TEMP/TMP/TMPDIR</code>, <code>DO_NOT_TRACK=1</code>, <code>HF_HUB_OFFLINE=1</code>.</li>
+  <li>Декодирование URL-путей Antigravity 2.0 (<code>file:///m%3A/...</code>) из read-only <code>conversation_summaries.db</code>.</li>
+  <li>Охрана свежести <code>AGENTS.md</code> и анонимный Windows Job Object (<code>KILL_ON_JOB_CLOSE</code>) без зомби-процессов.</li>
+  <li>Блокировка многоязычной модели (<code>multilingual-e5-small</code>) по бинарному Lance <code>.manifest</code>.</li>
+  <li>Бюджетные проходы по 60 с вместо долгого <code>--yes</code> на хвосте сырых <code>tool_result</code> логов.</li>
+</ul>
+</body>
+</html>

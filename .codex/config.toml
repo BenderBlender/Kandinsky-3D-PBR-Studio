@@ -1,0 +1,7 @@
+# Funes-Pro project-local MCP server (managed)
+[mcp_servers.kandinsky3d_geo_funes]
+command = 'C:\Python310\python.exe'
+args = ["-B", "-X", "utf8", 'M:\Neyrosety\Kandinsky3D-geo\tools\funes_pro_mcp.py']
+cwd = 'M:\Neyrosety\Kandinsky3D-geo'
+startup_timeout_sec = 60
+tool_timeout_sec = 120

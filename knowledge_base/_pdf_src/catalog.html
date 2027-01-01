@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · База знаний (knowledge_base)</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 8.6pt; line-height: 1.33; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #1e3a5f 100%); color: #f8fafc; padding: 12px 16px; border-radius: 10px; margin-bottom: 8px; }
+  .hero .kicker { font-size: 7.4pt; letter-spacing: 1.2px; text-transform: uppercase; color: #93c5fd; font-weight: 700; margin-bottom: 2px; }
+  .hero h1 { margin: 0 0 4px 0; font-size: 15.5pt; }
+  .hero p { margin: 0; color: #e2e8f0; font-size: 8.6pt; }
+  h2 { font-size: 10.6pt; color: #1e3a5f; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 8px 0 4px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 6px 9px; background: #f8fafc; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0 7px 0; font-size: 7.7pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 3.5px 5px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  .badge { display: inline-block; padding: 0.5px 5px; border-radius: 999px; font-size: 6.9pt; font-weight: 700; background: #dcfce7; color: #166534; border: 1px solid #86efac; }
+  code { font-family: 'Consolas', monospace; font-size: 7.3pt; background: #f1f5f9; padding: 0.5px 2.5px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.18); color: #fff; }
+  .tree { font-family: 'Consolas', monospace; font-size: 7.2pt; background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 7px; padding: 6px 9px; white-space: pre; line-height: 1.25; break-inside: avoid; }
+  .prompt-box { font-size: 7.9pt; background: #f8fafc; border-left: 4px solid #2563eb; padding: 5px 9px; border-radius: 0 6px 6px 0; margin: 4px 0; break-inside: avoid; }
+  ul { margin: 2px 0 2px 15px; padding: 0; }
+  li { margin-bottom: 1.5px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">KANDINSKY3D STUDIO v4.0 · ДУАЛЬНЫЙ PBR · RTX 4090 (24 GB)</div>
+  <h1>База знаний скиллов-проектов (<code>knowledge_base/</code>)</h1>
+  <p>Единая библиотека проверенных 3D-пайплайнов, правил 24 GB VRAM, ролей агентов, журналов замеров и локальной памяти сессий <code>Funes-Pro</code> для проекта <code>M:\Neyrosety\Kandinsky3D-geo</code>.</p>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <strong>Для человека</strong>
+    <ul>
+      <li>В каждой папке есть печатный <code>README_RU.pdf</code> с таблицами и примерами.</li>
+      <li>Все удачные настройки и реальные цифры из <code>metadata.json</code> собраны в одном месте.</li>
+      <li>Локальная память ищется вручную через <code>search_project_memory.bat</code>.</li>
+    </ul>
+  </div>
+  <div class="card">
+    <strong>Для AI-агентов</strong>
+    <ul>
+      <li>Корневой <code>AGENTS.md</code> (&lt; 24 KB) и <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) указывают на все 5 скиллов.</li>
+      <li><code>GET /api/knowledge-base</code> и <code>GET /api/capabilities</code> отдают реестр программно.</li>
+      <li>Чёткое разделение: доки в <code>knowledge_base/</code>, модели в <code>library/</code>, кэш в <code>.tmp/</code>.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>1. Активные скиллы в каталоге</h2>
+<table>
+  <thead><tr><th style="width:24%">№ и папка</th><th style="width:18%">Название</th><th style="width:11%">Статус</th><th>Что решает</th></tr></thead>
+  <tbody>
+    <tr><td><strong>01</strong><br><code>01_geometry_sculpt_and_redecode/</code></td><td>Геометрия <code>2048³</code> и <code>redecode</code></td><td><span class="badge">ACTIVE v1.0</span></td><td>14 Geo-пресетов, <code>coarse_only → detail_from_coarse_latents → redecode</code> (<code>8–18 с</code>), полые механизмы (<code>Motoruota 1931</code>), DINOv3 grayscale / <code>RMBG-2.0</code>.</td></tr>
+    <tr><td><strong>02</strong><br><code>02_dual_engine_pbr_texturing/</code></td><td>Dual-Engine PBR v4.0</td><td><span class="badge">ACTIVE v1.0</span></td><td><code>SuperTex 4K</code> (<code>sequential</code>/<code>bfloat16</code>, <code>4x-UltraSharp</code>, <code>SH9 De-lit Front=3</code>, <code>rebake_def</code>) и <code>UltraTex FLUX.2 9B FP8</code> (до <code>8192²</code>, 4 стороны <code>Turnaround</code>).</td></tr>
+    <tr><td><strong>03</strong><br><code>03_highpoly_relief_normal_ao_uv/</code></td><td>Рельеф <code>1.5M → 4K/8K</code></td><td><span class="badge">ACTIVE v1.0</span></td><td>Метод 1 (<code>4K OpenGL Normal</code> + Lengyel <code>TANGENT</code>), Метод 2 (seam-safe UV на <code>1.5M △</code>, <code>0</code> растяжений), 26-лучевой <code>4K AO/Cavity</code> и <code>ORM</code>.</td></tr>
+    <tr><td><strong>04</strong><br><code>04_visual_qa_12cam_and_studio_api/</code></td><td>QA <code>12 камер</code> и Studio API</td><td><span class="badge">ACTIVE v1.0</span></td><td>0-VRAM Blender 4.1.1 CPU Cycles (4-view и <strong>12 камер <code>360°+Макро</code></strong>), офлайн Three.js <code>0.170.0</code>, Union-Find библиотека и REST-автоматизация.</td></tr>
+    <tr><td><strong>05</strong><br><code>05_funes_project_memory/</code></td><td>Локальная память <code>Funes-Pro</code></td><td><span class="badge">ACTIVE v1.0</span></td><td>Автономный offline CPU поиск прошлых чатов (<code>work/funes/</code>, RU+EN, <code>multilingual-e5-small</code>, защита <code>⚠ СТАРШЕ AGENTS.md</code>, Antigravity/Codex/Claude).</td></tr>
+  </tbody>
+</table>
+
+<h2>2. Структура <code>knowledge_base/</code> и стандарт добавления</h2>
+<div class="tree">M:\Neyrosety\Kandinsky3D-geo\knowledge_base\
+├── 00_Knowledge_Base_Guide_RU.pdf      # Этот единый PDF-каталог
+├── INDEX.md / README.md / AGENTS.md    # Реестр, обзор и правила для агентов
+├── HOW_TO_ADD_SKILL.md                 # Стандарт добавления новых скиллов (06_...)
+├── _build_pdfs.mjs                     # Автономный сборщик PDF (Node 24 + Chrome CDP, CPU)
+├── _pdf_src/ &amp; _template_project_skill/# Исходники HTML и пустой шаблон нового скилла
+├── 01_geometry_sculpt_and_redecode/    # SKILL.md, AGENTS.md, README_RU.pdf, guides/, roles/, examples/
+├── 02_dual_engine_pbr_texturing/       # ...
+├── 03_highpoly_relief_normal_ao_uv/    # ...
+├── 04_visual_qa_12cam_and_studio_api/  # ...
+└── 05_funes_project_memory/            # ...</div>
+
+<h2>3. Быстрые промпты для владельца</h2>
+<div class="prompt-box"><strong>Задействовать скилл:</strong> «Работаем по <code>knowledge_base/02_dual_engine_pbr_texturing/SKILL.md</code>. Проверь <code>nvidia-smi</code> и <code>/api/status</code>, выбери оптимальный движок (<code>SuperTex 4K</code> или <code>UltraTex</code>) и предложи план без потери качества.»</div>
+<div class="prompt-box"><strong>Добавить новый скилл:</strong> «Изучи <code>knowledge_base/HOW_TO_ADD_SKILL.md</code> и создай следующий по номеру скилл на базе <code>_template_project_skill/</code> для: <em>[тема]</em>. Тяжёлые файлы оставь в <code>library/</code>, обнови <code>INDEX.md</code> и пересобери PDF через <code>node knowledge_base/_build_pdfs.mjs</code>.»</div>
+</body>
+</html>

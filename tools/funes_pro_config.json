@@ -1,0 +1,16 @@
+{
+  "version": "1.1.1",
+  "project_name": "Kandinsky3D-geo",
+  "slug": "kandinsky3d-geo",
+  "project_root": "M:\\Neyrosety\\Kandinsky3D-geo",
+  "extra_roots": [],
+  "rules_file": "AGENTS.md",
+  "extra_rules_hint": "(см. также knowledge_base/INDEX.md и README_AGENTS.md)",
+  "funes_dir": "M:\\Neyrosety\\Kandinsky3D-geo\\work\\funes",
+  "engine_bin": "M:\\Neyrosety\\Kandinsky3D-geo\\work\\funes\\bin\\funes.exe",
+  "models_dir": "M:\\Neyrosety\\Kandinsky3D-geo\\work\\funes\\models",
+  "temp_dir": "M:\\Neyrosety\\Kandinsky3D-geo\\work\\funes\\tmp",
+  "embedding_model": "intfloat/multilingual-e5-small",
+  "multilingual": true,
+  "python_exe": "C:\\Python310\\python.exe"
+}

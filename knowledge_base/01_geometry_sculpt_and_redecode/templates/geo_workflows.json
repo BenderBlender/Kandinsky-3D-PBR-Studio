@@ -1,0 +1,67 @@
+{
+  "draft_smoke": {
+    "endpoint": "POST /api/geo/run",
+    "body": {
+      "project": "my_asset",
+      "title": "Asset Draft",
+      "image_path": "M:\\path\\to\\concept_rgba.png",
+      "preset": "draft_fast",
+      "params": {
+        "seed": 42,
+        "remove_background": false
+      }
+    }
+  },
+  "hard_surface_800k": {
+    "endpoint": "POST /api/geo/run",
+    "body": {
+      "project": "my_mech",
+      "title": "Mech Hard-Surface 800k",
+      "image_path": "M:\\path\\to\\mech_rgba.png",
+      "preset": "hard_surface_armor",
+      "params": {
+        "seed": 42,
+        "save_latents": true
+      }
+    }
+  },
+  "ultra_sculpt_1_5m": {
+    "endpoint": "POST /api/geo/run",
+    "body": {
+      "project": "my_hero",
+      "title": "Hero Ultra 1.5M",
+      "image_path": "M:\\path\\to\\hero_rgb.png",
+      "preset": "ultra_print",
+      "params": {
+        "seed": 42,
+        "remove_background": true,
+        "run_intersection_audit": true
+      }
+    }
+  },
+  "redecode_100k_for_pbr": {
+    "endpoint": "POST /api/geo/run",
+    "body": {
+      "project": "my_hero",
+      "title": "Hero Retopo 100k",
+      "preset": "redecode_for_tex_100k",
+      "params": {
+        "mode": "redecode",
+        "source_job_id": "<ULTRA_JOB_ID>"
+      }
+    }
+  },
+  "reanchor_from_coarse_latents": {
+    "endpoint": "POST /api/geo/run",
+    "body": {
+      "project": "my_hero",
+      "title": "Hero Re-anchored",
+      "preset": "reanchor_from_latents",
+      "params": {
+        "mode": "detail_from_coarse_latents",
+        "source_job_id": "<COARSE_JOB_ID>",
+        "coarse_fmc_iso": 0.05
+      }
+    }
+  }
+}

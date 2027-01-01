@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · Скилл 02 · Dual-Engine PBR</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 9.1pt; line-height: 1.4; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #6d28d9 100%); color: #f8fafc; padding: 14px 18px; border-radius: 10px; margin-bottom: 10px; }
+  .hero .kicker { font-size: 7.8pt; letter-spacing: 1.2px; text-transform: uppercase; color: #ddd6fe; font-weight: 700; margin-bottom: 3px; }
+  .hero h1 { margin: 0 0 5px 0; font-size: 16pt; }
+  .hero p { margin: 0; color: #e2e8f0; font-size: 9pt; }
+  h2 { font-size: 11pt; color: #1e293b; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 9px 0 5px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 6px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; break-inside: avoid; }
+  .card.warn { border-color: #f59e0b; background: #fffbeb; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 8px 0; font-size: 7.9pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 5.5px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  code { font-family: 'Consolas', monospace; font-size: 7.6pt; background: #f1f5f9; padding: 0.5px 3px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.18); color: #fff; }
+  .img-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px; background: #fff; margin: 5px 0; break-inside: avoid; text-align: center; }
+  .img-box img { width: 100%; height: auto; border-radius: 4px; display: block; }
+  .img-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; break-inside: avoid; }
+  .cap { font-size: 7.5pt; color: #475569; margin-top: 3px; }
+  ul { margin: 3px 0 3px 16px; padding: 0; }
+  li { margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio v4.0 · База знаний · Скилл #02 · ACTIVE v1.0</div>
+  <h1>Dual-Engine PBR: <code>SuperTex 4K</code> и <code>UltraTex FLUX.2 9B FP8</code></h1>
+  <p>Два локальных движка текстурирования (без ComfyUI и без WSL): от экономичного <code>SuperTex 4K</code> с быстрым <code>rebake_def</code> до автономного <code>UltraTex 8K UV</code> (<code>8192²</code>) с 4-ракурсным <code>Turnaround</code>.</p>
+</div>
+
+<div class="img-box">
+  <img src="../02_dual_engine_pbr_texturing/examples/v4_zombie_evolution.jpg" alt="Orange Zombie Evolution">
+  <div class="cap">Эволюция Orange Zombie: вход → <code>v3.x</code> → <code>SuperTex 4K</code> → <code>UltraTex FLUX.2 8K</code> (<code>24.0M</code> текселей).</div>
+</div>
+
+<h2>1. Сравнение движков и инварианты 24 GB VRAM</h2>
+<table>
+  <thead><tr><th>Параметр</th><th><code>SuperTex 4K</code> (<code>/api/tex/run</code>)</th><th><code>UltraTex FLUX.2</code> (<code>/api/ultratex/run</code>)</th></tr></thead>
+  <tbody>
+    <tr><td>Базовая модель</td><td>CogView4 (<code>25.24 GiB</code>) + <code>4x-UltraSharp</code></td><td><code>FLUX.2-Klein-Base-9B</code> FP8 (<code>~9.12 GB</code>) + Albedo/MR LoRA</td></tr>
+    <tr><td>VRAM / тип данных</td><td><strong><code>sequential</code> + <code>bfloat16</code></strong> (<code>~11–14 GB</code>)</td><td>VRAM-мьютекс (<code>~12.4–16.8 GB</code>, <code>FRACTION=0.80</code>)</td></tr>
+    <tr><td>Камеры / ракурсы</td><td>6 орто-видов + DEF (<code>Front</code> = index <strong><code>3</code></strong>!)</td><td>6 базовых + <strong>4 вида <code>+45°/+15°</code></strong>, порог <code>IoU ≥ 0.97</code></td></tr>
+    <tr><td>Входы / UV</td><td>1 вид · <code>2K / 4K</code> (опц. <code>8K</code>)</td><td><strong>1 вид или 4 стороны</strong> <code>[Right, Back, Left]</code> · до <strong><code>8192²</code></strong></td></tr>
+    <tr><td>Лучший сценарий</td><td>Быстрый <code>rebake_def</code> (<code>5–15 с</code>), <code>SH9 De-lit</code> органики</td><td>Макс. резкость и точность, 4-сторонний turnaround, <code>8K</code></td></tr>
+  </tbody>
+</table>
+
+<div class="grid2">
+  <div class="card">
+    <strong>Пресеты <code>UltraTex</code> и <code>SuperTex</code></strong>
+    <ul>
+      <li><code>tex_supertex_4k</code> — <code>4K UV</code>, <code>4x-UltraSharp</code>, Lab Bottom Cure, SH9.</li>
+      <li><code>ultratex_fast_1k</code> — <code>1024 px</code>, 1 проход, <code>4K UV</code> (быстро).</li>
+      <li><code>ultratex_hero_4k</code> — <code>1536 px</code>, 2 прохода (<code>+45°/+15°</code>), эталон.</li>
+      <li><code>ultratex_max_2k</code> / <code>ultratex_ultra_8k</code> — <code>2048 px</code>, <code>4K</code> / <strong><code>8K UV</code></strong>.</li>
+    </ul>
+  </div>
+  <div class="card warn">
+    <strong>Частые ошибки (не допускать)</strong>
+    <ul>
+      <li><code>tex_offload="model"</code> или <code>float16</code> в CogView4 → падение/OOM.</li>
+      <li>Индекс фронта <code>0</code> (<code>Left</code>) вместо <strong><code>3</code> (<code>Front</code>)</strong>.</li>
+      <li><code>side_image_paths</code> длиной не <code>0</code> и не <code>3</code> → HTTP <code>400</code>.</li>
+      <li>Помнить некоммерч. лицензии <code>FLUX.2</code> / <code>4x-UltraSharp</code>.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>2. Реальные замеры студии (<code>Orange Zombie</code>, <code>1.46M △</code>, RTX 4090)</h2>
+<table>
+  <thead><tr><th>Запуск</th><th>Пресет</th><th>UV / ракурс</th><th>Время</th><th>Пик VRAM</th><th>Ключевая телеметрия</th></tr></thead>
+  <tbody>
+    <tr><td><code>193740_47feae</code></td><td><code>tex_supertex_4k</code></td><td><code>4096 / 768</code></td><td><code>864.4 с</code></td><td><code>6.90 / 7.12 GB</code></td><td><code>metallic&gt;50%: 66.47% → 23.67%</code>, <code>bottom_cure 6/14</code></td></tr>
+    <tr><td><code>174054_8f22bb</code></td><td><code>ultratex_hero_4k</code> (<code>239k △</code>)</td><td><code>4096 / 1536</code></td><td><code>483.2 с</code></td><td><code>12.42 / 12.78 GB</code></td><td><code>IoU=1.0</code>, Normal/AO <code>28.7 с</code>, <code>mean_ao 0.8422</code></td></tr>
+    <tr><td><code>184953_335e8d</code></td><td><code>ultratex_max_2k</code></td><td><code>4096 / 2048</code></td><td><code>826.1 с</code></td><td><code>14.17 / 15.59 GB</code></td><td><code>IoU=1.0</code>, <code>6,004,356</code> текселей</td></tr>
+    <tr><td><code>201850_51c8b7</code></td><td><code>ultratex_ultra_8k</code></td><td><strong><code>8192 / 2048</code></strong></td><td><code>1476.6 с</code></td><td><code>15.34 / 16.78 GB</code></td><td><code>IoU=0.9979</code>, <strong><code>24,018,909</code> текселей</strong></td></tr>
+  </tbody>
+</table>
+
+<div class="img-row">
+  <div class="img-box">
+    <img src="../02_dual_engine_pbr_texturing/examples/v4_ultratex_gbuffer_zombie.jpg" alt="TexVerse G-Buffer">
+    <div class="cap"><code>TexVerse 6-view G-Buffer</code> (PyTorch CUDA).</div>
+  </div>
+  <div class="img-box">
+    <img src="../02_dual_engine_pbr_texturing/examples/v4_ultratex8k_zombie_pbr_sheet.jpg" alt="UltraTex 8K PBR sheet">
+    <div class="cap"><code>UltraTex FLUX.2 8K</code> (4-ракурсный лист).</div>
+  </div>
+</div>
+</body>
+</html>

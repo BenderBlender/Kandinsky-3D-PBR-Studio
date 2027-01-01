@@ -18,6 +18,9 @@
 - `library\` — структурированная библиотека моделей (`projects/`, `test_inputs/`, `uploads/`, `index.json`)
 - `.tmp\` — все временные файлы (`TEMP`, `TMP`, `TMPDIR`, `TORCHINDUCTOR_CACHE_DIR`, `TRITON_CACHE_DIR`)
 - `README_AGENTS.md` — точка входа и справочник HTTP API для AI-агентов
+- `AGENTS.md` / `CLAUDE.md` — корневые правила проекта (лимит `< 24 KB`), роутер базы знаний и локальной памяти
+- `knowledge_base\` — база знаний проекта ([`INDEX.md`](knowledge_base/INDEX.md), печатный каталог [`00_Knowledge_Base_Guide_RU.pdf`](knowledge_base/00_Knowledge_Base_Guide_RU.pdf), 5 скиллов, шаблон и сборщик PDF `_build_pdfs.mjs`)
+- `work\funes\` (`gitignored`) — автономная локальная память сессий `Funes-Pro` (RU+EN, offline CPU, поиск через [`search_project_memory.bat`](search_project_memory.bat) или `tools\funes_pro.py`)
 - `KANDINSKY3D_AUDIT.md` — подробный отчёт R2-аудита пакета `kandinsky3d==0.1.1`
 
 ## Модели и Hugging Face Token

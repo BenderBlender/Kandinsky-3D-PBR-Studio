@@ -12,8 +12,10 @@ Before scraping source files, query these live discovery endpoints:
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/api/capabilities` (alias `/api/agent-manifest`) | `GET` | Full machine-readable studio manifest: runtime invariants, VRAM/disk rules, local model paths, endpoints schema, R2 audit summary. |
+| `/api/capabilities` (alias `/api/agent-manifest`) | `GET` | Full machine-readable studio manifest: runtime invariants, VRAM/disk rules, local model paths, endpoints schema, `knowledge_base`, `project_memory`, R2 audit summary. |
+| `/api/knowledge-base` | `GET` | Project Knowledge Base registry (`knowledge_base/NN_*/SKILL.md`) and `Funes-Pro` local memory status. |
 | `/api/presets` | `GET` | All named Geo & Tex presets (`GEO_PRESETS`, `TEX_PRESETS`), defaults (`DEFAULT_GEO_PARAMS`, `DEFAULT_TEX_PARAMS`), and `PRESET_SELECTION_GUIDE`. |
+| `/api/root-agents.md` | `GET` | Serves root `AGENTS.md` (rules, KB router, local memory authority guard) as `text/markdown`. |
 | `/api/agents.md` | `GET` | Serves this `README_AGENTS.md` as `text/markdown`. |
 | `/api/status` | `GET` | Live GPU telemetry (`nvidia-smi`), worker state, loaded models (`geo`/`tex`), queue status. |
 | `/api/bootstrap` | `GET` | Full UI bootstrap payload (settings, models status, Blenders, test inputs, presets, R2 audit list). |
@@ -195,3 +197,15 @@ requests.post(f"{BASE}/api/worker/unload", timeout=10)
 # Upload an image to library/uploads/ and use returned path in /api/geo/run:
 $resp = curl.exe -s -F "file=@M:\path\to\concept.png" http://127.0.0.1:7868/api/upload
 ```
+
+---
+
+## 6. Knowledge Base & Project-Local Memory (`Funes-Pro`)
+
+- **Root Rules:** [`AGENTS.md`](AGENTS.md) (`CLAUDE.md` imports `@AGENTS.md`).
+- **Knowledge Base:** [`knowledge_base/INDEX.md`](knowledge_base/INDEX.md) (human A4 catalog: [`knowledge_base/00_Knowledge_Base_Guide_RU.pdf`](knowledge_base/00_Knowledge_Base_Guide_RU.pdf); skill standard: [`knowledge_base/HOW_TO_ADD_SKILL.md`](knowledge_base/HOW_TO_ADD_SKILL.md)).
+- **Local Session Memory (standalone `work/funes/`, offline CPU):**
+  - Skill doc: [`.agents/skills/kandinsky3d-geo-funes/SKILL.md`](.agents/skills/kandinsky3d-geo-funes/SKILL.md)
+  - Quick human launcher: [`search_project_memory.bat`](search_project_memory.bat)
+  - CLI: `C:\Python310\python.exe -B -X utf8 tools\funes_pro.py recall "<query>" --role assistant --type text` (`doctor`, `get`, `scan`, `sessions`, `export`).
+  - **Authority rule:** active defaults always come from `AGENTS.md`, `knowledge_base/INDEX.md`, and `README_AGENTS.md` — never from older archived chat hits tagged `⚠ СТАРШЕ AGENTS.md`. Never invoke `funes.exe` directly outside `tools/funes_pro.py`.

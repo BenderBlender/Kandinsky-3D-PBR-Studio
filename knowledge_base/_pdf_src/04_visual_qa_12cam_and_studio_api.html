@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · Скилл 04 · Визуальная QA 12 камер и API</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 9.1pt; line-height: 1.42; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #0f766e 100%); color: #f8fafc; padding: 14px 18px; border-radius: 10px; margin-bottom: 10px; }
+  .hero .kicker { font-size: 7.8pt; letter-spacing: 1.2px; text-transform: uppercase; color: #99f6e4; font-weight: 700; margin-bottom: 3px; }
+  .hero h1 { margin: 0 0 5px 0; font-size: 16pt; }
+  .hero p { margin: 0; color: #ccfbf1; font-size: 9pt; }
+  h2 { font-size: 11pt; color: #1e293b; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 9px 0 5px 0; page-break-after: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 8px 0; font-size: 8pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  code { font-family: 'Consolas', monospace; font-size: 7.7pt; background: #f1f5f9; padding: 0.5px 3px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.2); color: #fff; }
+  .img-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px; background: #fff; margin: 6px 0; break-inside: avoid; text-align: center; }
+  .img-box img { width: 100%; height: auto; border-radius: 4px; display: block; }
+  .cap { font-size: 7.5pt; color: #475569; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio v4.0 · База знаний · Скилл #04 · ACTIVE v1.0</div>
+  <h1>Визуальная QA (<code>12 камер 360°</code>), Three.js и REST API</h1>
+  <p>Полный неслепой цикл проверки на <strong>0 VRAM</strong> (<code>Blender 4.1.1 CPU Cycles</code>), диагностические режимы офлайн вьюера <code>Three.js 0.170.0</code> и безопасная скриптовая автоматизация через <code>http://127.0.0.1:7868</code>.</p>
+</div>
+
+<h2>1. Карта основных эндпоинтов Studio API</h2>
+<table>
+  <thead><tr><th>Метод и путь</th><th>Назначение</th></tr></thead>
+  <tbody>
+    <tr><td><code>GET /api/capabilities</code> · <code>/api/knowledge-base</code></td><td>Манифест студии, инварианты VRAM, реестр скиллов и конфиг памяти <code>Funes-Pro</code></td></tr>
+    <tr><td><code>GET /api/root-agents.md</code> · <code>/api/agents.md</code></td><td>Корневой <code>AGENTS.md</code> и подробный справочник API <code>README_AGENTS.md</code></td></tr>
+    <tr><td><code>GET /api/presets</code> · <code>/api/status</code></td><td>Пресеты Geo/Tex, телеметрия <code>nvidia-smi</code>, статус воркера, модели и диски</td></tr>
+    <tr><td><code>POST /api/library/items/{job_id}/render_preview</code></td><td>4-view <code>clay_sheet.png</code> / <code>pbr_sheet.png</code> (CPU Cycles, <strong>0 VRAM</strong>)</td></tr>
+    <tr><td><code>POST /api/library/items/{job_id}/render_inspection</code></td><td>Лист <strong>12 камер <code>360° + Макро</code></strong> (<code>4 × 3</code>, <code>16 spp</code>, <strong>0 VRAM</strong>)</td></tr>
+    <tr><td><code>POST /api/worker/unload</code></td><td>Освободить 100% VRAM после серии генераций</td></tr>
+  </tbody>
+</table>
+
+<div class="img-box">
+  <img src="../04_visual_qa_12cam_and_studio_api/examples/v4_inspection_12cam_zombie.jpg" alt="12-cam inspection sheet">
+  <div class="cap">Лист осмотра 12 камер (<code>inspection_sheet.png</code>): 8 азимутов + верх <code>+75°</code> + низ <code>-30°</code> + 2 макро-вида (CPU Cycles, 0 VRAM).</div>
+</div>
+<div class="img-box">
+  <img src="../04_visual_qa_12cam_and_studio_api/examples/studio_viewport_orc_4k_normal.png" alt="Three.js viewport">
+  <div class="cap">Офлайн вьюер <code>Three.js 0.170.0</code>: <code>PBR</code>, <code>Flat Color</code>, <code>Clay</code>, <code>MatCap</code>, <code>Wire</code>, <code>AO (GTAO)</code>, <code>Normals</code>, <code>UV</code> и A/B Split-Screen.</div>
+</div>
+
+<p style="font-size:8pt;color:#475569;"><strong>Правило безопасности:</strong> не останавливайте работающий сервер <code>7868</code> (<code>stop_studio.bat</code>) и изолируйте тесты через <code>KANDINSKY3D_LIBRARY_DIR</code> в <code>.tmp/</code>.</p>
+</body>
+</html>

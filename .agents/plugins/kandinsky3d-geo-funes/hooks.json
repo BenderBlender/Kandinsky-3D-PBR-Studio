@@ -1,0 +1,11 @@
+{
+  "kandinsky3d-geo-funes": {
+    "Stop": [
+      {
+        "type": "command",
+        "command": "C:\\Python310\\python.exe -B -X utf8 \"M:\\Neyrosety\\Kandinsky3D-geo\\tools\\funes_pro_hook.py\" --harness agy",
+        "timeout": 15
+      }
+    ]
+  }
+}

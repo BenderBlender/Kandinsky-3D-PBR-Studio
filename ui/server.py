@@ -884,10 +884,130 @@ def api_presets():
     }
 
 
+def _parse_skill_frontmatter(skill_md: Path) -> dict[str, Any]:
+    meta: dict[str, Any] = {}
+    try:
+        text = skill_md.read_text(encoding="utf-8")
+    except OSError:
+        return meta
+    if not text.startswith("---"):
+        return meta
+    parts = text.split("---", 2)
+    if len(parts) < 3:
+        return meta
+    for raw_line in parts[1].splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or ":" not in line:
+            continue
+        k, v = line.split(":", 1)
+        val = v.strip().strip('"').strip("'")
+        if val.startswith("[") and val.endswith("]"):
+            meta[k.strip()] = [item.strip().strip('"').strip("'") for item in val[1:-1].split(",") if item.strip()]
+        else:
+            meta[k.strip()] = val
+    return meta
+
+
+def _discover_knowledge_base_and_memory() -> dict[str, Any]:
+    kb_root = WORKSPACE_ROOT / "knowledge_base"
+    skills: list[dict[str, Any]] = []
+    if kb_root.is_dir():
+        for entry in sorted(kb_root.iterdir()):
+            if not entry.is_dir() or entry.name.startswith("_"):
+                continue
+            skill_md = entry / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            fm = _parse_skill_frontmatter(skill_md)
+            pdf_path = entry / "README_RU.pdf"
+            skills.append({
+                "folder": entry.name,
+                "name": fm.get("name", entry.name),
+                "description": fm.get("description", ""),
+                "version": fm.get("version", ""),
+                "updated": fm.get("updated", ""),
+                "status": fm.get("status", ""),
+                "agents": fm.get("agents", []),
+                "skill_md": str(skill_md),
+                "readme_pdf": str(pdf_path) if pdf_path.is_file() else None,
+            })
+
+    cfg_path = WORKSPACE_ROOT / "tools" / "funes_pro_config.json"
+    memory_info: dict[str, Any] = {
+        "installed": cfg_path.is_file(),
+        "config_path": str(cfg_path),
+        "cli_script": str(WORKSPACE_ROOT / "tools" / "funes_pro.py"),
+        "search_bat": str(WORKSPACE_ROOT / "search_project_memory.bat"),
+        "skill_md": str(WORKSPACE_ROOT / ".agents" / "skills" / "kandinsky3d-geo-funes" / "SKILL.md"),
+    }
+    if cfg_path.is_file():
+        try:
+            fcfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if isinstance(fcfg, dict):
+                funes_dir = Path(str(fcfg.get("funes_dir") or (WORKSPACE_ROOT / "work" / "funes")))
+                models_dir = Path(str(fcfg.get("models_dir") or (funes_dir / "models")))
+                try:
+                    models_dir.resolve().relative_to(funes_dir.resolve())
+                    shared_engine = False
+                except ValueError:
+                    shared_engine = True
+                memory_info.update({
+                    "slug": fcfg.get("slug"),
+                    "rules_file": fcfg.get("rules_file"),
+                    "embedding_model": fcfg.get("embedding_model"),
+                    "funes_dir": str(funes_dir),
+                    "shared_engine": shared_engine,
+                    "chunks_lance_exists": (funes_dir / "home" / "memory" / "chunks.lance").exists(),
+                    "models_ready_exists": (funes_dir / "state" / "models_ready.json").is_file(),
+                    "mcp_servers": {
+                        "agy": f"{fcfg.get('slug')}-funes_funes",
+                        "codex": f"{str(fcfg.get('slug') or '').replace('-', '_')}_funes",
+                        "claude": f"{fcfg.get('slug')}-funes",
+                    },
+                })
+        except (OSError, json.JSONDecodeError):
+            memory_info["config_error"] = True
+
+    index_md = kb_root / "INDEX.md"
+    guide_pdf = kb_root / "00_Knowledge_Base_Guide_RU.pdf"
+    how_to_add = kb_root / "HOW_TO_ADD_SKILL.md"
+    return {
+        "knowledge_base": {
+            "ok": kb_root.is_dir(),
+            "root": str(kb_root),
+            "index_md": str(index_md) if index_md.is_file() else None,
+            "guide_pdf": str(guide_pdf) if guide_pdf.is_file() else None,
+            "how_to_add_md": str(how_to_add) if how_to_add.is_file() else None,
+            "skill_count": len(skills),
+            "skills": skills,
+        },
+        "project_memory": memory_info,
+    }
+
+
+@app.get("/api/knowledge-base")
+def api_knowledge_base():
+    info = _discover_knowledge_base_and_memory()
+    return {
+        "ok": True,
+        **info["knowledge_base"],
+        "project_memory": info["project_memory"],
+    }
+
+
+@app.get("/api/root-agents.md")
+def api_root_agents_md():
+    md_path = WORKSPACE_ROOT / "AGENTS.md"
+    if not md_path.is_file():
+        raise HTTPException(404, "AGENTS.md не найден.")
+    return PlainTextResponse(md_path.read_text(encoding="utf-8"), media_type="text/markdown; charset=utf-8")
+
+
 @app.get("/api/capabilities")
 @app.get("/api/agent-manifest")
 def api_capabilities():
     settings = load_studio_settings()
+    kb_mem = _discover_knowledge_base_and_memory()
     return {
         "service": {
             "name": "Kandinsky3D Studio",
@@ -896,6 +1016,8 @@ def api_capabilities():
             "library_root": str(lib.get_library_dir()),
             "workspace_root": str(WORKSPACE_ROOT),
         },
+        "knowledge_base": kb_mem["knowledge_base"],
+        "project_memory": kb_mem["project_memory"],
         "runtime_invariants": AGENT_RUNTIME_RULES,
         "disk_and_vram_rules": {
             **AGENT_RUNTIME_RULES["vram_invariants"],
@@ -940,7 +1062,9 @@ def api_capabilities():
         "endpoints": {
             "discovery": [
                 {"method": "GET", "path": "/api/capabilities", "alias": "/api/agent-manifest"},
+                {"method": "GET", "path": "/api/knowledge-base"},
                 {"method": "GET", "path": "/api/presets"},
+                {"method": "GET", "path": "/api/root-agents.md"},
                 {"method": "GET", "path": "/api/agents.md"},
                 {"method": "GET", "path": "/api/status"},
                 {"method": "GET", "path": "/api/bootstrap"},

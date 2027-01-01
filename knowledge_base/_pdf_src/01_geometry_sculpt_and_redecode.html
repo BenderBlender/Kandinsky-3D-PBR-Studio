@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · Скилл 01 · Геометрия и redecode</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 9.2pt; line-height: 1.42; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #312e81 100%); color: #f8fafc; padding: 14px 18px; border-radius: 10px; margin-bottom: 11px; }
+  .hero .kicker { font-size: 7.8pt; letter-spacing: 1.2px; text-transform: uppercase; color: #a5b4fc; font-weight: 700; margin-bottom: 3px; }
+  .hero h1 { margin: 0 0 5px 0; font-size: 16pt; }
+  .hero p { margin: 0; color: #e2e8f0; font-size: 9.1pt; }
+  h2 { font-size: 11.2pt; color: #1e293b; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 10px 0 6px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 8px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; break-inside: avoid; }
+  .card.warn { border-color: #f59e0b; background: #fffbeb; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 9px 0; font-size: 8.1pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  code { font-family: 'Consolas', monospace; font-size: 7.8pt; background: #f1f5f9; padding: 0.5px 3px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.18); color: #fff; }
+  .img-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px; background: #fff; margin: 6px 0; break-inside: avoid; text-align: center; }
+  .img-box img { width: 100%; height: auto; border-radius: 4px; display: block; }
+  .cap { font-size: 7.6pt; color: #475569; margin-top: 3px; }
+  ul { margin: 3px 0 3px 16px; padding: 0; }
+  li { margin-bottom: 2px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio v4.0 · База знаний · Скилл #01 · ACTIVE v1.0</div>
+  <h1>Геометрия <code>2048³</code>, матрица 14 пресетов и быстрый <code>redecode</code></h1>
+  <p>Поэтапная генерация watertight-скульптов до <strong>1.5M треугольников</strong> (<code>ai-forever/Kandinsky3D-geo</code>, 8.77B параметров) с мгновенным получением <code>100k–125k</code> копий под PBR за <code>8–18 с</code> без пересчёта DiT.</p>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <strong>Быстрый маршрут</strong>
+    <ul>
+      <li><strong>Разведка:</strong> <code>coarse_preview</code> (<code>10–20 с</code>) или <code>draft_fast</code> (<code>50k △</code>).</li>
+      <li><strong>Финал:</strong> <code>hard_surface_armor</code> (<code>800k</code>), <code>hero_sculpt_face</code> (<code>1.0M</code>) или <code>ultra_print</code> (<code>1.5M</code> + BVH-аудит).</li>
+      <li><strong>Под PBR:</strong> <code>redecode_for_tex_100k</code> из <code>detail_latents.pt</code> (<strong><code>10.7–17.9 с</code></strong>).</li>
+    </ul>
+  </div>
+  <div class="card warn">
+    <strong>Критические правила RTX 4090 (24 GB)</strong>
+    <ul>
+      <li><code>geo_offload="staged"</code>, <code>geo_dtype="float16"</code>, <code>TORCH_COMPILE_DISABLE=1</code>.</li>
+      <li>DINOv3 переводит вход в grayscale (<code>coarse_luma</code>/<code>detail_luma</code>); для RGB без альфы ставьте <code>remove_background=true</code> (<code>RMBG-2.0</code>).</li>
+      <li>Не пересчитывайте DiT только ради смены <code>n_faces</code> или <code>fmc_iso</code>.</li>
+    </ul>
+  </div>
+</div>
+
+<h2>1. Основные пресеты геометрии (<code>ui/config.py</code>)</h2>
+<table>
+  <thead><tr><th>Пресет</th><th>Класс</th><th>Цель <code>△</code></th><th>Оценка 4090</th><th>VRAM</th><th>Когда брать</th></tr></thead>
+  <tbody>
+    <tr><td><code>draft_fast</code></td><td>Draft</td><td><code>50k</code></td><td><code>20–35 с</code></td><td><code>~14.5 GB</code></td><td>Проверка силуэта (<code>15/10</code> шагов, <code>grid_res=1024</code>)</td></tr>
+    <tr><td><code>coarse_preview</code></td><td>Draft</td><td><code>~100k</code></td><td><code>10–20 с</code></td><td><code>~12.5 GB</code></td><td><code>coarse_only</code> (<code>512³</code>) перед <code>reanchor_from_latents</code></td></tr>
+    <tr><td><code>for_texture_100k</code></td><td>Balanced</td><td><code>100k</code></td><td><code>75–105 с</code></td><td><code>~18.0 GB</code></td><td>Полные <code>50/30</code> шагов, сразу под быстрый <code>xatlas</code> UV</td></tr>
+    <tr><td><code>hard_surface_armor</code></td><td>High</td><td><code>800k</code></td><td><code>95–130 с</code></td><td><code>~20.5 GB</code></td><td>Мехи, броня, полые механизмы (<code>fmc_iso=0.15</code>)</td></tr>
+    <tr><td><code>hero_sculpt_face</code></td><td>High</td><td><code>1.0M</code></td><td><code>105–145 с</code></td><td><code>~21.5 GB</code></td><td>Лица, персонажи, органика (<code>60/42</code> шагов)</td></tr>
+    <tr><td><code>ultra_print</code></td><td>Ultra</td><td><code>1.5M</code></td><td><code>130–190 с</code></td><td><code>~22.5 GB</code></td><td>Максимум детализации + CUDA BVH аудит пересечений</td></tr>
+    <tr><td><code>redecode_for_tex_100k</code></td><td>Workflow</td><td><code>100k</code></td><td><strong><code>8–15 с</code></strong></td><td><code>~12.0 GB</code></td><td>Из <code>detail_latents.pt</code> без пересчёта DiT</td></tr>
+    <tr><td><code>reanchor_from_latents</code></td><td>Workflow</td><td><code>600k</code></td><td><code>35–55 с</code></td><td><code>~16.5 GB</code></td><td>Перевыбор опорных вокселей из <code>coarse_latents.pt</code></td></tr>
+  </tbody>
+</table>
+
+<h2>2. Проверенные замеры студии (RTX 4090)</h2>
+<table>
+  <thead><tr><th>Проект</th><th>Пресет</th><th>Полигоны / вершины</th><th>Время</th><th>Топология</th></tr></thead>
+  <tbody>
+    <tr><td><code>space_orc_head_ultra</code></td><td><code>ultra_print</code> → <code>redecode</code></td><td><code>1,500,000</code> → <code>125,000 △</code></td><td><code>534.3 с</code> → <strong><code>17.9 с</code></strong></td><td>Watertight, <code>0</code> non-manifold, <code>0</code> BVH пересечений</td></tr>
+    <tr><td><code>space_orc_armored_ultra</code></td><td><code>ultra_print</code> → <code>redecode</code></td><td><code>1,497,858</code> → <code>123,172 △</code></td><td><code>429.8 с</code> → <strong><code>15.7 с</code></strong></td><td>Watertight, <code>0</code> non-manifold, <code>19</code> пересечений</td></tr>
+    <tr><td><code>big_ben_soldier</code></td><td><code>ultra_print</code> (RGB+RMBG) → <code>redecode</code></td><td><code>1,480,486</code> → <code>114,486 △</code></td><td><code>440.6 с</code> → <strong><code>12.3 с</code></strong></td><td>Watertight, <code>0</code> non-manifold</td></tr>
+    <tr><td><code>motoruota_1931</code></td><td><code>hard_surface_armor</code> → <code>redecode</code></td><td><code>787,366</code> → <code>115,278 △</code></td><td><code>362.0 с</code> → <strong><code>10.7 с</code></strong></td><td>Watertight, сквозные просветы и спицы сохранены</td></tr>
+  </tbody>
+</table>
+
+<div class="img-box">
+  <img src="../01_geometry_sculpt_and_redecode/examples/showcase_orc_head_pipeline.jpg" alt="Space Orc Head Pipeline">
+  <div class="cap">Space Orc Head: от концепта к 1.5M Clay и 4K PBR (<code>space_orc_head_ultra</code>).</div>
+</div>
+<div class="img-box">
+  <img src="../01_geometry_sculpt_and_redecode/examples/showcase_motoruota_pipeline.jpg" alt="Motoruota 1931 Pipeline">
+  <div class="cap">Motoruota 1931: стресс-тест полой hard-surface топологии (<code>787k △</code>, сквозные зазоры сохранены).</div>
+</div>
+
+<p style="font-size:8pt;color:#475569;margin-top:6px;">Файлы: <code>SKILL.md</code> · <code>guides/TECHNICAL_GUIDE.md</code> · <code>templates/geo_workflows.json</code> · <code>reference_code/geo_redecode_recipe.py</code>. Исходные <code>.glb</code> и <code>.pt</code> — в <code>library/projects/</code>.</p>
+</body>
+</html>

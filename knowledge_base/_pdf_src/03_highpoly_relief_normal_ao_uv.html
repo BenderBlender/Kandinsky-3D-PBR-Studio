@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio v4.0 · Скилл 03 · High-Poly Рельеф, Normal, AO и UV</title>
+<style>
+  @page { size: A4; margin: 14mm 12mm 15mm 12mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 9.1pt; line-height: 1.4; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #b45309 100%); color: #f8fafc; padding: 14px 18px; border-radius: 10px; margin-bottom: 10px; }
+  .hero .kicker { font-size: 7.8pt; letter-spacing: 1.2px; text-transform: uppercase; color: #fde68a; font-weight: 700; margin-bottom: 3px; }
+  .hero h1 { margin: 0 0 5px 0; font-size: 16pt; }
+  .hero p { margin: 0; color: #fef3c7; font-size: 9pt; }
+  h2 { font-size: 11pt; color: #1e293b; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 9px 0 5px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-bottom: 6px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 8px 10px; background: #f8fafc; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 5px 0 8px 0; font-size: 8pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 4px 6px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  code { font-family: 'Consolas', monospace; font-size: 7.7pt; background: #f1f5f9; padding: 0.5px 3px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.2); color: #fff; }
+  .img-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 5px; background: #fff; margin: 5px 0; break-inside: avoid; text-align: center; }
+  .img-box img { width: 100%; height: auto; border-radius: 4px; display: block; }
+  .cap { font-size: 7.5pt; color: #475569; margin-top: 3px; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio v4.0 · База знаний · Скилл #03 · ACTIVE v1.0</div>
+  <h1>Рельеф <code>1.5M → 4K/8K PBR</code>: Normal, UV, AO и Cavity</h1>
+  <p>Движок <code>ui/highpoly_pbr.py</code> полностью восстанавливает микрорельеф тяжёлых скульптов на лёгких игровых сетках (Метод 1) или переносит чистые 4K/8K UV прямо на полные <code>1.5M △</code> (Метод 2).</p>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <strong>Метод 1 — <code>textured_normal_4k.glb</code></strong><br>
+    Игры, WebGL, Blender. Проекция Эриксона с нормализацией на длину ребра <code>L</code> (защита от <code>L⁴</code> float32-ошибок), <code>16 px</code> chart-safe Voronoi gutter, 4K OpenGL <code>+Y</code> Normal + явный <code>VEC4 TANGENT</code> (Lengyel). Время: <strong><code>16.6–24.7 с</code></strong> (<code>2.7 GB</code>).
+  </div>
+  <div class="card">
+    <strong>Метод 2 — <code>highpoly_textured_4k.glb</code></strong><br>
+    Кино, макро-рендеры, 3D-печать. Адаптивный <code>cKDTree</code> (<code>900k</code> точек + tier-2 <code>k=96</code>), рёберная связность UV-островов, перепроецирование шовных граней (<strong><code>0</code> растянутых UV</strong> на <code>1.5M △</code>). Время: <strong><code>12.0–12.9 с</code></strong> (<code>2.5 GB</code>).
+  </div>
+</div>
+
+<h2>1. 4K Ambient Occlusion, Cavity и упаковка <code>ORM</code></h2>
+<p><strong>26-лучевой орто-купол Фибоначчи</strong> (<code>dome_res=384</code> / <code>512</code> для <code>self-HighPoly ≥ 250k △</code>, расчёт <code>~0.12 с</code>) + многомасштабная umbrella-Laplacian кривизна Cavity. В <code>.glb</code> записывается <code>occlusionTexture</code> и полный комплект карт: <code>baked_ao.png</code>, <code>baked_cavity.png</code>, <code>baked_orm.png</code> (<code>R=AO, G=Rough, B=Metal</code>), <code>baked_albedo_cavity.png</code>.</p>
+
+<h2>2. Проверенные замеры точности (RTX 4090)</h2>
+<table>
+  <thead><tr><th>Проект</th><th>Метод</th><th>Сетка / размер</th><th>Время</th><th>Точность</th></tr></thead>
+  <tbody>
+    <tr><td><code>space_orc_head_ultra</code></td><td>Метод 1 (<code>4K Normal + AO</code>)</td><td><code>125,000 △</code> (<code>40.97 MB</code>)</td><td><code>24.66 с</code></td><td>err <code>4.6e-05</code>, <code>mean_ao=0.9234</code>, <code>0</code> fallback</td></tr>
+    <tr><td><code>space_orc_head_ultra</code></td><td>Метод 2 (<code>1.5M UV</code>)</td><td><code>1,500,000 △</code> (<code>64.67 MB</code>)</td><td><code>12.02 с</code></td><td><code>1,685</code> островов, <strong><code>0</code> stretched faces</strong></td></tr>
+    <tr><td><code>space_orc_armored_ultra</code></td><td>Метод 2 (<code>1.5M UV</code>)</td><td><code>1,497,858 △</code> (<code>79.80 MB</code>)</td><td><code>12.32 с</code></td><td><code>8,233</code> островов, <strong><code>0</code> stretched faces</strong></td></tr>
+    <tr><td><code>big_ben_soldier</code></td><td>Метод 1 (<code>4K Normal</code>)</td><td><code>114,486 △</code> (<code>45.38 MB</code>)</td><td><code>16.91 с</code></td><td><code>30</code> fallback из <code>10.75M</code> (<code>0.0003%</code>)</td></tr>
+  </tbody>
+</table>
+
+<div class="img-box">
+  <img src="../03_highpoly_relief_normal_ao_uv/examples/showcase_orc_head_macro.jpg" alt="Orc Head Macro Comparison">
+  <div class="cap">Space Orc Head 2×3 макро: база <code>125k</code> (слева) vs Метод 1 <code>4K Normal</code> (центр) vs Метод 2 <code>1.50M UV</code> (справа).</div>
+</div>
+<div class="img-box">
+  <img src="../03_highpoly_relief_normal_ao_uv/examples/v4_orc_pbr_maps.jpg" alt="Orc 4K PBR Maps">
+  <div class="cap">Полный комплект 4K-карт: <code>Albedo</code>, <code>Roughness</code>, <code>Metallic</code>, <code>Normal</code>, <code>AO</code>, <code>Cavity</code>, <code>ORM</code>, <code>Albedo × Cavity</code>.</div>
+</div>
+</body>
+</html>
