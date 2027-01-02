@@ -14,6 +14,7 @@
 - **[`knowledge_base/03_highpoly_relief_normal_ao_uv/SKILL.md`](knowledge_base/03_highpoly_relief_normal_ao_uv/SKILL.md)** — перенос микрорельефа `1.5M △ → 4K/8K PBR` (`ui/highpoly_pbr.py`): **Метод 1** (`textured_normal_4k.glb`: 4K OpenGL `+Y` Normal + Lengyel `TANGENT` на `100k–125k △`), **Метод 2** (`highpoly_textured_4k.glb`: seam-safe перенос 4K/8K UV на полные `1.5M △`, `0` растянутых граней), 26-лучевой **4K AO/Cavity** и `ORM` / `occlusionTexture`.
 - **[`knowledge_base/04_visual_qa_12cam_and_studio_api/SKILL.md`](knowledge_base/04_visual_qa_12cam_and_studio_api/SKILL.md)** — неслепой визуальный контроль (0-VRAM Blender 4.1.1 CPU Cycles листы и осмотр **12 камер `360° + Макро`**), режимы офлайн Three.js `0.170.0` вьюера (`Flat Color`, `PBR`, `Clay`, `MatCap`, `Normals`, `AO`, `UV`, A/B split), единая библиотека `ui/library.py` и REST-автоматизация.
 - **[`knowledge_base/05_funes_project_memory/SKILL.md`](knowledge_base/05_funes_project_memory/SKILL.md)** — автономная локальная память сессий `Funes-Pro` (`work/funes/`, Antigravity + Codex + Claude Code, RU/EN, offline CPU).
+- **[`knowledge_base/06_trellis3_cumesh_and_presets/SKILL.md`](knowledge_base/06_trellis3_cumesh_and_presets/SKILL.md)** — интеграция `TRELLIS.3 CuMesh` (Windows CUDA 12.8 без `nvdiffrast`), разделение **Группы А** (без потерь: `UV`, `GPU BVH 23×`, `X-Ray`) и **Группы Б** (пресеты **`Original`** vs **`CuMesh`**, `CFG Rescale`, `Unbake`), плюс честный A/B на равных полигонах.
 - **[`knowledge_base/HOW_TO_ADD_SKILL.md`](knowledge_base/HOW_TO_ADD_SKILL.md)** — обязательный стандарт добавления нового скилла (`NN_<slug>` + пересборка PDF через `node knowledge_base/_build_pdfs.mjs`).
 
 ---
@@ -42,6 +43,7 @@
 5. **Неизменность апстрима и изоляция тестов:** никогда не редактируй `Kandinsky3D/`. Для изолированных тестов задавай `KANDINSKY3D_LIBRARY_DIR` в `.tmp/`.
 6. **Без жёстких и символических ссылок:** для копирования файлов используй байтовое копирование (`shutil.copy2` / `Copy-Item`).
 7. **Простой русский язык в отчётах:** объясняй владельцу причины, риски и изменения простым, самодостаточным русским языком со ссылками `file:///`.
+8. **Крупные шоты с разных ракурсов для 3D (запрет мелких превью):** при любой проверке, сравнении или демонстрации 3D-моделей **всегда** рендери и показывай **крупные кадры (отдельные ракурсы ≥ 1024–1500 px или крупные 2-up макро-пары ≥ 1600–1800 px) с нескольких сторон (Фронт 0°, 3/4 +45°, Бок ±90°, Спина 180° + Макро-крупный план деталей)**. Никогда не сдавай и не оценивай 3D по мелким плиткам (< 640 px) или одному ракурсу — на мелких картинках теряется микрорельеф и пропускаются дефекты швов, спины, дыр и нормалей.
 
 ---
 
@@ -51,8 +53,16 @@
 - **Выбор PBR-движка:**
   - **`SuperTex 4K`** (`POST /api/tex/run`, `preset="tex_supertex_4k"`): экономия VRAM (`~11–14 GB`), быстрые итерации `rebake_def` (`5–15 с` на кэше UV+Blender), SH9 De-lit строго по каноническому виду **`Front` (`index 3`, не `0`)**.
   - **`UltraTex FLUX.2 9B FP8`** (`POST /api/ultratex/run`): максимальная детализация и точность к референсу (1 вид или 4 стороны `side_image_paths: [Right, Back, Left]`), `ultratex_fast_1k` (`1024`), `ultratex_hero_4k` (`1536`, 2-й проход `+45°/+15°`), `ultratex_max_2k` (`2048`), `ultratex_ultra_8k` (`8192²` UV).
-- **Перенос микрорельефа `1.5M → 4K/8K`:** по умолчанию для игр/веба/Blender — **Метод 1** (`textured_normal_4k.glb`, лёгкий меш + 4K Normal + Lengyel `TANGENT` + 4K AO/Cavity/ORM); для макро/кино/печати — **Метод 2** (`highpoly_textured_4k.glb`, перенос UV на полные `1.5M △`).
-- **Обязательная визуальная проверка:** проверяй модели через 0-VRAM листы Blender 4.1.1 CPU Cycles и `POST /api/library/items/{job_id}/render_inspection` (`12` камер `360° + Макро`), а также `Flat Color` (без искажения освещением) и `UV`-сетку во вьюере.
+- **Перенос микрорельефа `1.5M → 4K/8K`:** по умолчанию для игр/веба/Blender — **Метод 1** (`textured_normal_4k.glb`, лёгкий меш + 4K Normal с GPU BVH Tier-0 + Lengyel `TANGENT` + 4K AO/Cavity/ORM); для макро/кино/печати — **Метод 2** (`highpoly_textured_4k.glb`, перенос UV на полные `1.5M △`).
+- **Памятка `TRELLIS.3 / CuMesh`: пресеты `Original` vs `CuMesh` и сохранение мелких деталей:**
+  - **Группа А (БЕЗ сглаживания 3D-деталей — включены всегда):** GPU UV-развёртка `CuMesh` (`uv_method="auto"`, `padding=0, bilinear=True`, `1.2–2.8 с`, `64%` упаковки, `−37..42%` швов, фолбэк `xatlas` → `blender_smart`), `GPU BVH` в Методе 1 (`23×` быстрее поиск, `PSNR 73.7 dB`, `0.0056°`) и режим **`X-Ray`** во вьюере.
+  - **Группа Б (выбор между резкостью и аккуратным сглаживанием — дефолт `Original`):**
+    - Упрощение `.glb` (`POST /api/mesh/postprocess`): **`original`** *(дефолт, макс. мелких деталей, `~0.2 с` GPU, в `2.6×` точнее на острых кромках)* vs **`CuMesh`** (`cumesh_taubin0`, `cumesh_taubin1` — аккуратная сетка, `0` вырожд. граней, `13.5×` меньше иголок, `−64%` UV-швов и ремонт дыр, но чуть сглаживает микрокромки; `cumesh_taubin2` — полировка; `cumesh_remesh_dc` — битые сетки `384³`).
+    - Генерация Geo (`mesh_simplifier`): **`"original"`** *(дефолт: `for_texture_100k`, `redecode_for_tex_100k`)* vs **`CuMesh`** (`balanced_cumesh`, `for_texture_100k_cumesh`, `redecode_for_tex_100k_cumesh`).
+    - `CFG Rescale` в Geo: строго **`0.0`** по умолчанию во всех 14 базовых пресетах; для стилизации/сглаживания — `stylized_mild_cfg` (`0.35`) и `stylized_smooth_cfg` (`0.65`).
+    - `Unbake 4K Normal → 3D` (`POST /api/tex/unbake_relief`): выключен по умолчанию (**`keep_original_sharp`**); пресеты `unbake_gn_crisp_1lvl` / `unbake_gn_smooth` / `unbake_pcg_coarse` — только по выбору (на `125k` `PN` смягчает фаски, `PCG` полезен на болванках `10k–40k`).
+  - **Правило A/B сравнения 3D:** упрощатели сравнивать **строго на одинаковом числе треугольников** (`125k vs 125k`, `240k vs 240k`) и показывать крупно во вьюпорте с контрастными шейдерами (`MatCap RedWax` / `Terracotta`, тёмная `Clay + GTAO`, `Wire`, `PBR`, `UV`, `X-Ray`), а не засвеченными белыми рендерами.
+- **Обязательная визуальная проверка (крупные шоты с разных ракурсов):** всегда проверяй и показывай 3D-модели крупно (`≥ 1024–1500 px` на ракурс, `0` VRAM `Blender 4.1.1 CPU Cycles`) со всех сторон (`0°`, `45°`, `±90°`, `180°` + макро деталей) через `POST /api/library/items/{job_id}/render_inspection` (`tile_size=768` + 6 отдельных `1024×1024` кадров в `preview/closeup_shots/`), а также вьюер (`Flat Color`, `X-Ray`, `UV`). Мелкие плитки (`< 640 px`) и один ракурс запрещены для приёмки и показа 3D.
 
 ---
 
@@ -68,3 +78,4 @@
 | `GET /api/root-agents.md` | Этот файл `AGENTS.md` (`text/markdown`) |
 | `GET /api/agents.md` | Подробный API-справочник `README_AGENTS.md` (`text/markdown`) |
 | `GET /api/status` | Телеметрия `nvidia-smi`, состояние GPU-воркера, загруженные модели, диски |
+| **MCP `kandinsky3d-studio`** | Проектный stdio MCP ([`tools/kandinsky3d_studio_mcp.py`](tools/kandinsky3d_studio_mcp.py), 11 инструментов: Geo, Tex, UltraTex, `CuMesh` Unbake/Postprocess, 12-cam QA, unload) |

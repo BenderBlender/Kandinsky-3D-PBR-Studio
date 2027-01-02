@@ -17,7 +17,10 @@ Before scraping source files, query these live discovery endpoints:
 | `/api/presets` | `GET` | All named Geo & Tex presets (`GEO_PRESETS`, `TEX_PRESETS`), defaults (`DEFAULT_GEO_PARAMS`, `DEFAULT_TEX_PARAMS`), and `PRESET_SELECTION_GUIDE`. |
 | `/api/root-agents.md` | `GET` | Serves root `AGENTS.md` (rules, KB router, local memory authority guard) as `text/markdown`. |
 | `/api/agents.md` | `GET` | Serves this `README_AGENTS.md` as `text/markdown`. |
-| `/api/status` | `GET` | Live GPU telemetry (`nvidia-smi`), worker state, loaded models (`geo`/`tex`), queue status. |
+| `/api/status` | `GET` | Live GPU telemetry (`nvidia-smi`), worker state, loaded models (`geo`/`tex`), `cumesh` capability, queue status. |
+| **MCP `kandinsky3d-studio`** | `stdio` | Project-local MCP server (`tools/kandinsky3d_studio_mcp.py`, registered in `.mcp.json`, `.agents/plugins/kandinsky3d-studio/`, `.codex/config.toml`) with 11 tools wrapping Studio HTTP API & `CuMesh` GPU (`k3d_status`, `k3d_capabilities`, `k3d_list_presets`, `k3d_list_models`, `k3d_run_geo`, `k3d_run_tex`, `k3d_run_ultratex`, `k3d_enhance_highpoly`, `k3d_unbake_relief`, `k3d_mesh_postprocess`, `k3d_visual_qa_and_vram`). |
+| `/api/tex/unbake_relief` | `POST` | Optional (`keep_original_sharp` default = OFF): recover 3D relief from `textured_mesh.glb` + 4K `baked_normal.png` via `CuMesh` presets (`unbake_gn_crisp_1lvl`, `unbake_gn_smooth`, `unbake_pcg_coarse`). |
+| `/api/mesh/postprocess` | `POST` | Direct `.glb` simplification/repair without `.pt` latents. Presets: **`original`** (default, Kandinsky `_libmesh`, max fine detail) vs **`CuMesh`** (`cumesh_taubin0`, `cumesh_taubin1`, `cumesh_taubin2`, `cumesh_remesh_dc` `384³`; legacy aliases supported). |
 | `/api/bootstrap` | `GET` | Full UI bootstrap payload (settings, models status, Blenders, test inputs, presets, R2 audit list). |
 | `/api/library/models` | `GET` | Unified model cards grouped across `Coarse`, `Detail`, `Re-decode`, `Textured` slots with full version history. |
 | `/api/library/items/{job_id}` (alias `/api/jobs/{job_id}`) | `GET` | Poll single job status, `urls`, `artifacts`, `mesh_stats`, `tex_stats`, `timings`, and `repro`. |
@@ -48,6 +51,9 @@ Before scraping source files, query these live discovery endpoints:
 5. **Upstream Immutability & Test Isolation:**
    - Never modify `Kandinsky3D/` upstream files.
    - For isolated test runs without mutating `M:\Neyrosety\Kandinsky3D-geo\library\`, set `KANDINSKY3D_LIBRARY_DIR` before starting the test process.
+6. **Mandatory Large Multi-Angle 3D Shots (No Tiny Previews):**
+   - Whenever inspecting, comparing, or presenting 3D assets, ALWAYS produce and show **large close-up renders (`≥ 1024–1500 px` per single view, or 2-up macro comparisons `≥ 1600–1800 px`) from multiple angles** (`Front 0°`, `3/4 +45°`, `Right 90°`, `Back 180°`, `Left 270°`, plus `Macro` detail close-ups).
+   - `POST /api/library/items/{job_id}/render_inspection` now renders `tile_size=768` (`3072×2388` sheet) AND saves 6 native `1024×1024` individual views under `preview/closeup_shots/` (returned as `urls.closeup_shots`). Never accept or report 3D quality from small `< 640 px` thumbnails or single-angle views.
 
 ---
 
@@ -89,17 +95,37 @@ Invoke-RestMethod http://127.0.0.1:7868/api/status
 | `draft_fast` | Draft | 50k | 20–35s | ~14.5 GB | Fast smoke test & silhouette validation (`15/10` steps, `grid_res=1024`) |
 | `coarse_preview` | Draft | ~100k | 10–20s | ~12.5 GB | `coarse_only` blocking (`512^3`); follow with `detail_from_coarse` / `reanchor_from_latents` |
 | `balanced` | Balanced | 150k | 45–70s | ~16.5 GB | Everyday high-detail preview (`28/20` steps, `2048^3` FMC + `cell_repair`) |
-| `for_texture_100k` | Balanced | 100k | 75–105s | ~18.0 GB | **Best before PBR texturing**: full `50/30` steps decimated to `100k` for fast `xatlas` UV unwrap |
+| `for_texture_100k` | Balanced | 100k | 75–105s | ~18.0 GB | **Best before PBR (Original)**: full `50/30` steps, `mesh_simplifier="original"` (max fine detail) |
+| `balanced_cumesh` | Balanced | 150k | 45–70s | ~16.5 GB | **CuMesh** `150k` (`Taubin=0`): cleaner UV topology, slightly softer micro-edges than `Original` |
+| `for_texture_100k_cumesh` | Balanced | 100k | 75–105s | ~18.0 GB | **CuMesh** `100k` (`Taubin=0`): `−64%` UV seams & `13.5×` fewer needle slivers (slightly softer) |
 | `official_standard` | Standard | 600k | 75–110s | ~18.5 GB | Official checkpoint defaults (`50/30` steps, CFG `3.0`, `fmc_iso=0.2`) |
 | `hard_surface_armor` | High | 800k | 95–130s | ~20.5 GB | Mechs, vehicles, armor, sharp chamfers (`55/40` steps, `fmc_iso=0.15`, `multiwave_qem`) |
 | `hero_sculpt_face` | High | 1.0M | 105–145s | ~21.5 GB | Characters, faces, organic sculpts (`60/42` steps, `1.0M` faces) |
 | `ultra_print` | Ultra | 1.5M | 130–190s | ~22.5 GB | 3D printing / max detail + CUDA self-intersection audit (`run_intersection_audit=True`) |
 | `ultra_raw_fmc` | Ultra | raw | 110–150s | ~21.5 GB | Un-simplified raw `2048^3` FMC mesh (`return_orig_mesh=True`) |
 | `low_vram_16gb` | Utility | 300k | 90–130s | ~15.5 GB | Complex scenes needing smaller SDF chunks (`detail_max_points=1M`, `up_chunks=12`) |
-| `redecode_for_tex_100k` | Workflow | 100k | 8–15s | ~12.0 GB | `mode="redecode"` on existing `detail_latents.pt` -> `100k` mesh ready for texturing |
+| `redecode_for_tex_100k` | Workflow | 100k | 8–15s | ~12.0 GB | `mode="redecode"` (`Original`): `detail_latents.pt` -> `100k` mesh (max fine detail) |
+| `redecode_for_tex_100k_cumesh` | Workflow | 100k | 8–16s | ~12.0 GB | `mode="redecode"` (`CuMesh`, `Taubin=0`): `detail_latents.pt` -> cleaner `100k` UV mesh |
 | `reanchor_from_latents` | Workflow | 600k | 35–55s | ~16.5 GB | `mode="detail_from_coarse_latents"` on `coarse_latents.pt` (re-samples anchor voxels / `coarse_fmc_iso`) |
 | `dpmpp_fast` | Lab | 400k | 35–55s | ~16.5 GB | Alternative `DPMSolver++ Multistep` solver test |
 | `color_experiment` | Lab | 600k | 75–110s | ~18.5 GB | Disables `coarse_luma`/`detail_luma` (A/B experiments only) |
+| `stylized_mild_cfg` | Style | 500k | 75–105s | ~18.5 GB | Mild smoothing at high CFG (`4.2/4.0`, `cfg_rescale=0.35`) |
+| `stylized_smooth_cfg` | Style | 400k | 70–100s | ~18.5 GB | Smooth stylization (`5.5/5.0`, `cfg_rescale=0.65`, reduces bloat & fine pores) |
+
+### Mesh Postprocess & Unbake Presets (`Original` vs `CuMesh`)
+
+| Endpoint | Preset Key | Behavior / Trade-off |
+|---|---|---|
+| `/api/mesh/postprocess` | **`original`** *(default)* | Kandinsky `_libmesh.simplify` (`~0.2 s` GPU): **max fine detail** (`2.6×` sharper `GT→mesh` edges), more skinny slivers |
+| `/api/mesh/postprocess` | `cumesh_taubin0` | `CuMesh` repair + hole-fill + `Taubin=0`: **0 degen, `13.5×` fewer slivers, `−64%` UV seams** (slightly softens micro-edges) |
+| `/api/mesh/postprocess` | `cumesh_taubin1` | `CuMesh` repair + `Taubin=1`: clean UV topology + 1 mild denoise step |
+| `/api/mesh/postprocess` | `cumesh_taubin2` | `CuMesh` repair + `Taubin=2`: smooth stylized polish |
+| `/api/mesh/postprocess` | `cumesh_remesh_dc` | Narrow-band Dual Contouring `384³` for broken/self-intersecting meshes |
+| `/api/tex/unbake_relief` | **`keep_original_sharp`** *(default)* | Disabled (HTTP 400 if invoked): keep original sharp mesh + Method 1 `4K Normal` |
+| `/api/tex/unbake_relief` | `unbake_gn_crisp_1lvl` / `unbake_gn_smooth` | `GN` 1-lvl (`1.35×`) or 2-lvl PN (softens chamfers on `125k` meshes) |
+| `/api/tex/unbake_relief` | `unbake_pcg_coarse` | Deep `PCG` relief push — use only for coarse external `10k–40k` meshes without High-Poly |
+
+> **Agent Memo (`Original` vs `CuMesh` & Honest A/B):** Group A (`CuMesh GPU UV`, `GPU BVH` in Method 1 `23×` faster / `PSNR 73.7 dB`, `X-Ray`) has ZERO 3D detail loss and stays ON. Group B (`CuMesh` simplification, `CFG Rescale`, `Unbake`) smooths fine detail to varying degrees — keep `Original` defaults unless clean UV topology / hole repair / stylization is requested. Always compare simplifiers at **equal polygon counts** using large high-contrast Studio viewport shaders (`MatCap RedWax` / `Terracotta`, dark `Clay + GTAO`, `Wire`, `PBR`, `UV`, `X-Ray`). See `knowledge_base/06_trellis3_cumesh_and_presets/SKILL.md`.
 
 ### Texture Presets (`POST /api/tex/run` with `"preset": "<key>"`)
 

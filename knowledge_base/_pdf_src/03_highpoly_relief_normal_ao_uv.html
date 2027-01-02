@@ -64,5 +64,16 @@
   <img src="../03_highpoly_relief_normal_ao_uv/examples/v4_orc_pbr_maps.jpg" alt="Orc 4K PBR Maps">
   <div class="cap">Полный комплект 4K-карт: <code>Albedo</code>, <code>Roughness</code>, <code>Metallic</code>, <code>Normal</code>, <code>AO</code>, <code>Cavity</code>, <code>ORM</code>, <code>Albedo × Cavity</code>.</div>
 </div>
+
+<h2>3. Интеграция TRELLIS.3 <code>CuMesh</code> (v4.1, RTX 4090)</h2>
+<table>
+  <thead><tr><th>Модуль</th><th>Сравнение</th><th>Прирост скорости</th><th>Качество / точность</th></tr></thead>
+  <tbody>
+    <tr><td>UV Unwrap (<code>pad=0</code>)</td><td><code>orc_100k</code> / <code>orc_800k</code></td><td><code>2.21 с</code> vs <code>6.81 с</code> Blender (<code>xatlas</code> timeout)</td><td><strong><code>64.2–65.1%</code></strong> (+11..14 п.п.), <strong><code>−40..42%</code></strong> швов</td></tr>
+    <tr><td>Метод 1 BVH Tier-0</td><td><code>big_ben_soldier</code> / <code>orc_ultra</code></td><td><strong><code>3.3×</code> / <code>1.85×</code></strong> (поиск <code>7.6×</code>)</td><td><code>99.8–99.9%</code> direct hit, <code>PSNR 52–56 dB</code>, <code>0.01°</code></td></tr>
+    <tr><td>Unbake Relief (<code>gn</code>)</td><td><code>big_ben_soldier</code> <code>114k→275k</code></td><td><code>0.57 с</code> (<code>0.89 GB</code>)</td><td><code>mean_dist=0.000270</code> (<code>4.3×</code> точнее PCG)</td></tr>
+    <tr><td>Repair / DC <code>384³</code></td><td><code>motoruota_1931</code> <code>787k △</code></td><td><code>0.28 с</code> / <code>0.35 с</code> GPU</td><td><code>0</code> non-manifold (безопасный PyTorch hole-fill)</td></tr>
+  </tbody>
+</table>
 </body>
 </html>

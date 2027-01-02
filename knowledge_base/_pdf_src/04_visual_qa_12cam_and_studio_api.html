@@ -37,10 +37,12 @@
     <tr><td><code>GET /api/root-agents.md</code> · <code>/api/agents.md</code></td><td>Корневой <code>AGENTS.md</code> и подробный справочник API <code>README_AGENTS.md</code></td></tr>
     <tr><td><code>GET /api/presets</code> · <code>/api/status</code></td><td>Пресеты Geo/Tex, телеметрия <code>nvidia-smi</code>, статус воркера, модели и диски</td></tr>
     <tr><td><code>POST /api/library/items/{job_id}/render_preview</code></td><td>4-view <code>clay_sheet.png</code> / <code>pbr_sheet.png</code> (CPU Cycles, <strong>0 VRAM</strong>)</td></tr>
-    <tr><td><code>POST /api/library/items/{job_id}/render_inspection</code></td><td>Лист <strong>12 камер <code>360° + Макро</code></strong> (<code>4 × 3</code>, <code>16 spp</code>, <strong>0 VRAM</strong>)</td></tr>
+    <tr><td><code>POST /api/library/items/{job_id}/render_inspection</code></td><td>Лист <strong>12 камер <code>360° + Макро</code></strong> (<code>tile_size=768</code>, <code>3072×2388</code>) + 6 отдельных <code>1024×1024</code> кадров в <code>preview/closeup_shots/</code> (<strong>0 VRAM</strong>)</td></tr>
     <tr><td><code>POST /api/worker/unload</code></td><td>Освободить 100% VRAM после серии генераций</td></tr>
   </tbody>
 </table>
+
+<p style="font-size:8.2pt;color:#0f172a;background:#f0fdfa;border:1px solid #5eead4;border-radius:6px;padding:6px 8px;margin:5px 0;"><strong>Обязательное правило студии (крупные шоты для 3D):</strong> всегда рендерите и показывайте 3D-модели <strong>крупно (≥ 1024–1500 px на ракурс или 2-up макро-пары ≥ 1600–1800 px) с нескольких сторон</strong> (<code>0°</code>, <code>45°</code>, <code>±90°</code>, <code>180°</code> + <code>Макро</code> деталей). Мелкие плитки (<code>&lt; 640 px</code>) и один ракурс запрещены — на них теряется рельеф и пропускаются дефекты.</p>
 
 <div class="img-box">
   <img src="../04_visual_qa_12cam_and_studio_api/examples/v4_inspection_12cam_zombie.jpg" alt="12-cam inspection sheet">

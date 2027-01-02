@@ -6,6 +6,9 @@ Kandinsky3D Studio (`ui/`, `tests/`, docs, scripts) is distributed under the rep
 - **SLA (Sparse-Linear Attention) Triton kernel** — `ui/ultratex_standalone/sparse_attention/`
   - Upstream: https://github.com/thu-ml/SLA
   - License: Apache License 2.0 (SLA Team).
+- **CuMesh (GPU mesh processing, BVH, chart-clustered UV, unbake, narrow-band Dual Contouring)** — `tools/cumesh_ext/`
+  - Upstream: https://github.com/microsoft/TRELLIS.3 (`extensions/CuMesh`)
+  - License: MIT License (`tools/cumesh_ext/LICENSE`). Includes `xatlas` (MIT License, Jonathan Young, `tools/cumesh_ext/third_party/xatlas/LICENSE`). Adapted locally with a pure PyTorch-CUDA trilinear mip sampling fallback (`cumesh/_torch_texture.py`) to run on Windows without `nvdiffrast`.
 
 ## 2. Reimplemented Architectures (No Weights Included)
 - **FLUX.2 (`FLUX.2-klein-base-9B`) transformer & AutoEncoder reimplementation** — `ui/ultratex_standalone/flux2_backbone.py`

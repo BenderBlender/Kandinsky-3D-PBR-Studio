@@ -446,6 +446,93 @@ def _prepare_mesh_uv_blender(
     return selected, report
 
 
+def _sample_flow_latents_with_cfg_rescale(
+    pipe: Any,
+    transformer: Any,
+    scheduler: Any,
+    condition: Any,
+    positions: torch.Tensor | None,
+    *,
+    num_inference_steps: int,
+    guidance_scale: float,
+    guidance_interval: list[float],
+    cfg_rescale: float,
+    generator: torch.Generator | None = None,
+    callback=None,
+) -> torch.Tensor:
+    """Flow-matching sampler wrapper applying TRELLIS.3 CFG Rescale without modifying ``Kandinsky3D/``."""
+    from kandinsky3d.schedulers import KandinskyFlowMatchEulerScheduler, copy_flow_scheduler
+
+    steps = int(num_inference_steps)
+    cfg = float(guidance_scale)
+    cfg_range = tuple(float(x) for x in guidance_interval)
+    rescale = max(0.0, min(1.0, float(cfg_rescale)))
+    device = pipe._execution_device
+    image_embeds = [feature.to(device) for feature in condition.features]
+    image_positions = [position.to(device) for position in condition.positions]
+    image_token = condition.token.to(device)
+    key_pcd = positions.to(device) if positions is not None else None
+    batch_size = len(image_embeds)
+    local_sched = copy_flow_scheduler(scheduler)
+
+    with pipe._stage(transformer):
+        emb = transformer.embed_image(image_embeds, image_token, batch_size=batch_size)
+        context = emb.context
+        exec_dev = context[0].device
+        context_uncond = emb.context_uncond
+        clf_token = emb.pooled
+        context_pos = [item.to(device=exec_dev, dtype=torch.float32) for item in image_positions]
+        pos = transformer.latent_positions(batch_size, key_pcd, device=exec_dev)
+
+        xt = torch.randn(
+            len(context),
+            pos.shape[1],
+            transformer.latent_dim,
+            dtype=torch.float32,
+            device=exec_dev,
+            generator=generator,
+        )
+        local_sched.set_timesteps(steps, device=exec_dev)
+        t_seq = local_sched.sigmas.to(exec_dev)
+        for index, timestep in enumerate(local_sched.timesteps):
+            t = t_seq[index]
+            do_cfg = (cfg > 0.0) and (cfg_range[0] <= t.item() <= cfg_range[1])
+            with transformer._autocast(exec_dev):
+                pred_pos = transformer.flow(
+                    xt, pos, t.repeat_interleave(len(context)), clf_token, context, context_pos
+                )
+            pred = pred_pos.float()
+            if do_cfg:
+                with transformer._autocast(exec_dev):
+                    neg_pred = transformer.flow(
+                        xt,
+                        pos,
+                        t.repeat_interleave(len(context)),
+                        clf_token,
+                        context_uncond,
+                        [cpos[:5] for cpos in context_pos],
+                    )
+                pred_pos_f = pred_pos.float()
+                pred_cfg_f = pred_pos_f + cfg * (pred_pos_f - neg_pred.float())
+                if rescale > 0.0:
+                    x0_pos = xt.float() - t.float() * pred_pos_f
+                    x0_cfg = xt.float() - t.float() * pred_cfg_f
+                    dims = list(range(1, x0_pos.ndim))
+                    std_pos = x0_pos.std(dim=dims, keepdim=True)
+                    std_cfg = x0_cfg.std(dim=dims, keepdim=True).clamp_min(1e-8)
+                    x0_rescaled = x0_cfg * (std_pos / std_cfg)
+                    x0_out = rescale * x0_rescaled + (1.0 - rescale) * x0_cfg
+                    pred = (xt.float() - x0_out) / t.float().clamp_min(1e-6)
+                else:
+                    pred = pred_cfg_f
+            if not isinstance(local_sched, KandinskyFlowMatchEulerScheduler):
+                pred = pred.float()
+            xt = local_sched.step(pred, timestep, xt).prev_sample
+            if callback is not None:
+                callback(index, timestep, xt)
+        return transformer.denormalize_latents(xt)
+
+
 def _prepare_mesh_uv_smart(
     mesh: trimesh.Trimesh,
     uv_res: int,
@@ -455,16 +542,34 @@ def _prepare_mesh_uv_smart(
     uv_method: str = "auto",
     blender_path: str | None = None,
 ) -> tuple[trimesh.Trimesh, dict[str, Any]]:
-    """Dispatch UV unwrapping (`auto` | `xatlas` | `blender_smart`) with validated fallback."""
+    """Dispatch UV unwrapping (`auto` | `cumesh` | `xatlas` | `blender_smart`) with validated fallback."""
     from kandinsky3d.uv_utils import UVPreparationError, prepare_mesh_uv
+    from ui.cumesh_ops import HAS_CUMESH, prepare_mesh_uv_cumesh
 
     method = str(uv_method or "auto").lower()
+    if method == "cumesh":
+        return prepare_mesh_uv_cumesh(mesh, uv_res)
     if method == "blender_smart":
         return _prepare_mesh_uv_blender(mesh, uv_res, work_dir, blender_path=blender_path)
     if method == "xatlas":
         return prepare_mesh_uv(
             mesh, uv_res, work_dir=work_dir, xatlas_timeout_seconds=float(xatlas_timeout_seconds)
         )
+    # auto: prefer CuMesh GPU chart clustering + Atlas (padding=0, bilinear=True) when available
+    if HAS_CUMESH and torch.cuda.is_available():
+        try:
+            emit({
+                "type": "log",
+                "stream": "stdout",
+                "text": f"UV-развёртка через CuMesh GPU ({len(mesh.faces):,} △ → {uv_res}×{uv_res})...",
+            })
+            return prepare_mesh_uv_cumesh(mesh, uv_res)
+        except Exception as exc:
+            emit({
+                "type": "log",
+                "stream": "stderr",
+                "text": f"CuMesh UV не удался ({exc}); автоматический фолбэк...",
+            })
     if len(mesh.faces) > 180_000:
         emit({
             "type": "log",
@@ -1323,7 +1428,13 @@ class WorkerState:
 
         # Postprocess overrides
         pp = copy.deepcopy(b["postprocess"])
-        pp["n_faces"] = int(params["n_faces"]) if int(params["n_faces"]) > 0 else int(b["postprocess"].get("n_faces", 600000))
+        target_n = int(params["n_faces"]) if int(params["n_faces"]) > 0 else int(b["postprocess"].get("n_faces", 600000))
+        simplifier = str(params.get("mesh_simplifier") or "original").strip().lower()
+        if simplifier in ("cumesh", "cumesh_taubin1") and not bool(params.get("return_orig_mesh")) and target_n > 0:
+            # Keep high-density mesh through Kandinsky normal-vote repair; CuMesh simplifies right after decode_mesh.
+            pp["n_faces"] = max(target_n * 6, 1_200_000)
+        else:
+            pp["n_faces"] = target_n
         pp["fix"] = bool(params["fix"])
         pp["multiwave_qem"] = bool(params["multiwave_qem"])
         pp["remove_separated_components"] = bool(params["remove_separated_components"])
@@ -1460,6 +1571,17 @@ class WorkerState:
                 budget = float(params["decode_budget_seconds"]) if float(params["decode_budget_seconds"] or 0) > 0 else None
                 deadline = time.monotonic() + budget if budget else None
                 mesh = pipe.decode_mesh(latents, key_pcd, deadline=deadline, return_orig_mesh=bool(params["return_orig_mesh"]))
+                if (
+                    not bool(params.get("return_orig_mesh"))
+                    and str(params.get("mesh_simplifier") or "original").strip().lower() in ("cumesh", "cumesh_taubin1")
+                    and int(params.get("n_faces") or 0) > 0
+                ):
+                    from ui.cumesh_ops import simplify_trimesh_cumesh
+
+                    simp_mode = str(params.get("mesh_simplifier")).strip().lower()
+                    t_iters = 1 if simp_mode == "cumesh_taubin1" else 0
+                    emit({"type": "stage", "stage": "cumesh_simplify", "message": f"Упрощение сетки CuMesh (Taubin={t_iters}) → {int(params['n_faces'])} △..."})
+                    mesh = simplify_trimesh_cumesh(mesh, int(params["n_faces"]), taubin_iters=t_iters)
                 if not apply_rot:
                     mesh = _unrotate_mesh(mesh)
                 timings["decode_and_postprocess"] = round(time.perf_counter() - t0, 2)
@@ -1498,14 +1620,30 @@ class WorkerState:
                     def on_coarse(i, t, x):
                         emit({"type": "progress", "stage": "coarse", "step": i + 1, "total": coarse_steps})
 
-                    coarse_latents = pipe.sample_coarse(
-                        coarse_cond,
-                        num_inference_steps=coarse_steps,
-                        guidance_scale=float(params["coarse_cfg"]),
-                        guidance_interval=[float(params["coarse_cfg_start"]), float(params["coarse_cfg_end"])],
-                        generator=coarse_gen,
-                        callback=on_coarse,
-                    )
+                    coarse_rescale = float(params.get("coarse_cfg_rescale") or 0.0)
+                    if coarse_rescale > 0.0:
+                        coarse_latents = _sample_flow_latents_with_cfg_rescale(
+                            pipe,
+                            pipe.coarse_transformer,
+                            pipe.coarse_scheduler,
+                            coarse_cond,
+                            None,
+                            num_inference_steps=coarse_steps,
+                            guidance_scale=float(params["coarse_cfg"]),
+                            guidance_interval=[float(params["coarse_cfg_start"]), float(params["coarse_cfg_end"])],
+                            cfg_rescale=coarse_rescale,
+                            generator=coarse_gen,
+                            callback=on_coarse,
+                        )
+                    else:
+                        coarse_latents = pipe.sample_coarse(
+                            coarse_cond,
+                            num_inference_steps=coarse_steps,
+                            guidance_scale=float(params["coarse_cfg"]),
+                            guidance_interval=[float(params["coarse_cfg_start"]), float(params["coarse_cfg_end"])],
+                            generator=coarse_gen,
+                            callback=on_coarse,
+                        )
                     timings["coarse_dit"] = round(time.perf_counter() - t0, 2)
 
                     emit({"type": "stage", "stage": "coarse_vae", "message": "Декодирование Coarse сетки (512³)..."})
@@ -1580,15 +1718,31 @@ class WorkerState:
                     def on_detail(i, t, x):
                         emit({"type": "progress", "stage": "detail", "step": i + 1, "total": detail_steps})
 
-                    latents = pipe.sample_detail(
-                        detail_cond,
-                        anchors.key_pcd,
-                        num_inference_steps=detail_steps,
-                        guidance_scale=float(params["detail_cfg"]),
-                        guidance_interval=[float(params["detail_cfg_start"]), float(params["detail_cfg_end"])],
-                        generator=detail_gen,
-                        callback=on_detail,
-                    )
+                    detail_rescale = float(params.get("detail_cfg_rescale") or 0.0)
+                    if detail_rescale > 0.0:
+                        latents = _sample_flow_latents_with_cfg_rescale(
+                            pipe,
+                            pipe.transformer,
+                            pipe.scheduler,
+                            detail_cond,
+                            anchors.key_pcd,
+                            num_inference_steps=detail_steps,
+                            guidance_scale=float(params["detail_cfg"]),
+                            guidance_interval=[float(params["detail_cfg_start"]), float(params["detail_cfg_end"])],
+                            cfg_rescale=detail_rescale,
+                            generator=detail_gen,
+                            callback=on_detail,
+                        )
+                    else:
+                        latents = pipe.sample_detail(
+                            detail_cond,
+                            anchors.key_pcd,
+                            num_inference_steps=detail_steps,
+                            guidance_scale=float(params["detail_cfg"]),
+                            guidance_interval=[float(params["detail_cfg_start"]), float(params["detail_cfg_end"])],
+                            generator=detail_gen,
+                            callback=on_detail,
+                        )
                     timings["detail_dit"] = round(time.perf_counter() - t0, 2)
                     del detail_cond
 
@@ -1602,6 +1756,17 @@ class WorkerState:
                     budget = float(params["decode_budget_seconds"]) if float(params["decode_budget_seconds"] or 0) > 0 else None
                     deadline = time.monotonic() + budget if budget else None
                     mesh = pipe.decode_mesh(latents, anchors.key_pcd, deadline=deadline, return_orig_mesh=bool(params["return_orig_mesh"]))
+                    if (
+                        not bool(params.get("return_orig_mesh"))
+                        and str(params.get("mesh_simplifier") or "original").strip().lower() in ("cumesh", "cumesh_taubin1")
+                        and int(params.get("n_faces") or 0) > 0
+                    ):
+                        from ui.cumesh_ops import simplify_trimesh_cumesh
+
+                        simp_mode = str(params.get("mesh_simplifier")).strip().lower()
+                        t_iters = 1 if simp_mode == "cumesh_taubin1" else 0
+                        emit({"type": "stage", "stage": "cumesh_simplify", "message": f"Упрощение сетки CuMesh (Taubin={t_iters}) → {int(params['n_faces'])} △..."})
+                        mesh = simplify_trimesh_cumesh(mesh, int(params["n_faces"]), taubin_iters=t_iters)
                     if not apply_rot:
                         mesh = _unrotate_mesh(mesh)
                     timings["decode_and_postprocess"] = round(time.perf_counter() - t0, 2)

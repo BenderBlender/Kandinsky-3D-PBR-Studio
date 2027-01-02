@@ -1,4 +1,77 @@
-import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=4.2';
+import { DualModelViewer, CLAY_PRESETS, STUDIO_LOOKS } from '/static/viewer.js?v=4.7';
+
+const FALLBACK_POSTPROCESS_PRESETS = {
+  original: {
+    label: '★ Original — исходная структура (макс. мелких деталей, по умолчанию)',
+    mode: 'kandinsky_qem',
+    taubin_iters: 0,
+    remesh_resolution: 384,
+    description: 'Прямое упрощение любого .glb (~0.2 с GPU, без .pt латентов). Сохраняет оригинальную структуру и максимум мелких деталей (в 2.6× точнее на острых кромках; оставляет больше узких треугольников).',
+  },
+  cumesh_taubin0: {
+    label: 'CuMesh (Taubin=0) — аккуратный меш под UV (−64% швов, чуть сглаживает)',
+    mode: 'repair',
+    taubin_iters: 0,
+    remesh_resolution: 384,
+    description: 'Ремонт дыр + удаление обломков + аккуратная сетка CuMesh (в 13.5× меньше иголок, в 2.8× меньше UV-швов, 0 вырожд. граней), но из-за lambda_skinny=5e-3 чуть сглаживает самые мелкие детали.',
+  },
+  cumesh_taubin1: {
+    label: 'CuMesh (Taubin=1) — аккуратный меш + 1 шаг мягкого выравнивания',
+    mode: 'repair',
+    taubin_iters: 1,
+    remesh_resolution: 384,
+    description: 'Ремонт дыр + аккуратная сетка CuMesh + 1 шаг Taubin: деликатно выравнивает мелкий шум и даёт чистую топологию под запекание (err к 1.5M: 0.000071 на 240k).',
+  },
+  cumesh_taubin2: {
+    label: 'CuMesh (Taubin=2) — гладкий меш (полировка для стилизации)',
+    mode: 'repair',
+    taubin_iters: 2,
+    remesh_resolution: 384,
+    description: 'Ремонт дыр + 2 шага сглаживания Taubin + QEM: убирает мелкую зернистость и ступеньки вокселей, делая поверхность гладкой.',
+  },
+  cumesh_remesh_dc: {
+    label: 'CuMesh Dual Contouring 384³ — перестройка битых сеток (особые случаи)',
+    mode: 'remesh_dc',
+    taubin_iters: 0,
+    remesh_resolution: 384,
+    description: 'Перестраивает сетку с нуля по узкополосному объёму 384³ для лечения тяжёлых самопересечений и рваной геометрии (сглаживает микрорельеф).',
+  },
+};
+
+const FALLBACK_UNBAKE_PRESETS = {
+  keep_original_sharp: {
+    label: '★ Original — исходная сетка + 4K Normal (без Unbake, по умолчанию)',
+    enabled: false,
+    description: 'Ничего не сглаживает: 100% оригинальные острые фаски + микрорельеф на 4K карте нормалей (а для честных 1.5M полигонов без сглаживания используйте Метод 2).',
+  },
+  unbake_gn_crisp_1lvl: {
+    label: 'CuMesh Unbake GN (1 ур., нормали 1.35× · меньше сглаживания)',
+    enabled: true,
+    solver: 'gn',
+    max_levels: 1,
+    normal_scale: 1.35,
+    displacement_weight: 12.0,
+    description: 'Умеренное подразделение крупных граней (1 уровень) с усиленным акцентом рельефа 1.35× (~0.3 с GPU).',
+  },
+  unbake_gn_smooth: {
+    label: 'CuMesh Unbake GN (2 ур. PN · аккуратнее грани, чуть сглаживает)',
+    enabled: true,
+    solver: 'gn',
+    max_levels: 2,
+    normal_scale: 1.0,
+    displacement_weight: 12.0,
+    description: 'Кубическое PN-подразделение + Gauss-Newton (~0.5 с GPU): делает угловатую сетку плавной, но слегка сглаживает острые фаски на уже детальных 125k моделях.',
+  },
+  unbake_pcg_coarse: {
+    label: 'CuMesh Unbake PCG (для грубых болванок 10k–40k без High-Poly)',
+    enabled: true,
+    solver: 'pcg',
+    max_levels: 2,
+    normal_scale: 1.15,
+    displacement_weight: 8.0,
+    description: 'Сильное физическое выдавливание рельефа из 4K Normal Map (~4 с GPU) — полезно только для внешних низкополигональных сеток 10k–40k.',
+  },
+};
 
 const $ = (id) => document.getElementById(id);
 
@@ -103,6 +176,7 @@ const state = {
   inspectorJobId: null,
   lastViewerStats: null,
 };
+window.__k3d = { state };
 
 function escHtml(str) {
   return String(str ?? '')
@@ -292,6 +366,46 @@ async function init() {
 }
 
 // ==================== PRESET TILES & SELECTS ====================
+function getPostprocessPresets() {
+  return state.bootstrap?.presets_postprocess || FALLBACK_POSTPROCESS_PRESETS;
+}
+
+function getUnbakePresets() {
+  return state.bootstrap?.presets_unbake || FALLBACK_UNBAKE_PRESETS;
+}
+
+function applyPostprocessPreset(presetKey) {
+  const presets = getPostprocessPresets();
+  const cfg = presets[presetKey];
+  if (!cfg) return;
+  if ($('cumeshPostMode') && cfg.mode) $('cumeshPostMode').value = cfg.mode;
+  if ($('cumeshTaubinIters') && cfg.taubin_iters !== undefined) $('cumeshTaubinIters').value = cfg.taubin_iters;
+  if ($('cumeshDcRes') && cfg.remesh_resolution !== undefined) $('cumeshDcRes').value = String(cfg.remesh_resolution);
+  if ($('cumeshPostPresetHint')) $('cumeshPostPresetHint').textContent = cfg.description || '';
+  const modeVal = $('cumeshPostMode')?.value || cfg.mode;
+  $('cumeshTaubinWrap')?.classList.toggle('hidden', modeVal !== 'repair');
+  $('cumeshDcWrap')?.classList.toggle('hidden', modeVal !== 'remesh_dc');
+}
+
+function syncUnbakePresetUI(selectId, hintId, btnId) {
+  const sel = $(selectId);
+  const presets = getUnbakePresets();
+  const key = sel?.value || 'keep_original_sharp';
+  const cfg = presets[key] || presets.keep_original_sharp;
+  const hint = $(hintId);
+  if (hint && cfg) hint.textContent = cfg.description || '';
+  const btn = $(btnId);
+  if (btn) {
+    const enabled = Boolean(cfg?.enabled);
+    btn.classList.toggle('hidden', !enabled);
+    if (enabled) {
+      btn.textContent = key === 'unbake_pcg_coarse'
+        ? '🗿 Запустить Unbake PCG (~4с GPU)'
+        : '🗿 Запустить Unbake GN (~0.5с GPU)';
+    }
+  }
+}
+
 function fillSelect(sel, map) {
   sel.innerHTML = '';
   for (const [k, v] of Object.entries(map || {})) {
@@ -971,6 +1085,31 @@ function syncContextualStagesWithActiveModel() {
     }
   }
 
+  // Show optional Unbake 4K Normal -> 3D relief controls when baked_normal is available (default: keep sharp original!)
+  const texJobForUnbakeBtn = state.meshSlots.textured?.job || (job?.kind === 'tex' ? job : null);
+  const canUnbake = Boolean(texJobForUnbakeBtn?.urls?.baked_normal);
+  [
+    ['unbakeWrap', 'unbakePresetSelect', 'unbakePresetHint', 'btnUnbakeRelief'],
+    ['utUnbakeWrap', 'utUnbakePresetSelect', 'utUnbakePresetHint', 'btnUtUnbakeRelief'],
+  ].forEach(([wrapId, selId, hintId, btnId]) => {
+    const wrap = $(wrapId);
+    if (wrap) wrap.classList.toggle('hidden', !canUnbake);
+    const ub = $(btnId);
+    if (ub && canUnbake) ub.dataset.texJobId = texJobForUnbakeBtn.job_id;
+    syncUnbakePresetUI(selId, hintId, btnId);
+  });
+
+  const ppBtn = $('btnRunCuMeshPost');
+  if (ppBtn) {
+    const hasMesh = Boolean(job?.job_id && (
+      job.urls?.detail_glb || job.urls?.coarse_glb || job.urls?.textured_glb || job.urls?.unbaked_relief_glb
+    ));
+    ppBtn.disabled = !hasMesh;
+    ppBtn.title = hasMesh
+      ? `Запустить CuMesh GPU для ${job.job_id}`
+      : 'Выберите 3D-модель справа';
+  }
+
   // 3. Sync Export stage
   renderExportStage(model, job);
 
@@ -1055,6 +1194,15 @@ function renderExportStage(model, job) {
   if (slots.textured?.url) {
     rows.push({ name: '🎨 Базовая PBR Модель без Normal Map (.GLB)', sub: `${fmtFaces(slots.textured.stats?.faces)} △ · Стандартный glTF 2.0 PBR`, url: slots.textured.url, dl: true });
   }
+  const texJobForUnbake = slots.textured?.job || (job?.kind === 'tex' ? job : null);
+  if (texJobForUnbake?.urls?.unbaked_relief_glb) {
+    rows.push({
+      name: '🗿 CuMesh Unbake · 3D-рельеф из 4K Normal (.GLB)',
+      sub: 'Настоящая выдавленная геометрия (Gauss-Newton)',
+      url: texJobForUnbake.urls.unbaked_relief_glb,
+      dl: true,
+    });
+  }
   if (slots.redecode?.url) {
     rows.push({ name: '◇ Ретопо сетка (.GLB)', sub: `${fmtFaces(slots.redecode.stats?.faces)} △ · Чистый манифолд`, url: slots.redecode.url, dl: true });
   }
@@ -1106,6 +1254,7 @@ function renderExportStage(model, job) {
     ['6-View Albedo Sheet', tu.albedo_sheet],
     ['6-View Material Sheet', tu.material_sheet],
     ['4-View PBR Render', tu.pbr_sheet],
+    ['🗿 CuMesh Unbake Clay Sheet', tu.unbaked_clay_sheet],
     ['4-View Clay Render', job?.urls?.clay_sheet || slots.detail?.job?.urls?.clay_sheet],
   ].filter(([, url]) => Boolean(url));
 
@@ -1785,6 +1934,18 @@ function bindUI() {
       toast(e.message, 'err');
     }
   });
+  $('unbakePresetSelect')?.addEventListener('change', () => syncUnbakePresetUI('unbakePresetSelect', 'unbakePresetHint', 'btnUnbakeRelief'));
+  $('utUnbakePresetSelect')?.addEventListener('change', () => syncUnbakePresetUI('utUnbakePresetSelect', 'utUnbakePresetHint', 'btnUtUnbakeRelief'));
+  $('btnUnbakeRelief')?.addEventListener('click', (e) => runUnbakeRelief(e.currentTarget?.dataset?.texJobId, $('unbakePresetSelect')?.value));
+  $('btnUtUnbakeRelief')?.addEventListener('click', (e) => runUnbakeRelief(e.currentTarget?.dataset?.texJobId, $('utUnbakePresetSelect')?.value));
+  $('cumeshPostPreset')?.addEventListener('change', (e) => applyPostprocessPreset(e.target.value));
+  $('cumeshPostMode')?.addEventListener('change', (e) => {
+    const m = e.target.value;
+    $('cumeshTaubinWrap')?.classList.toggle('hidden', m !== 'repair');
+    $('cumeshDcWrap')?.classList.toggle('hidden', m !== 'remesh_dc');
+  });
+  $('btnRunCuMeshPost')?.addEventListener('click', runCuMeshPostprocess);
+  if ($('cumeshPostPreset')) applyPostprocessPreset($('cumeshPostPreset').value);
 
   $('btnUnload').addEventListener('click', async () => {
     try { await api('/api/worker/unload', { method: 'POST' }); toast('VRAM очищена', 'ok'); }
@@ -2285,6 +2446,91 @@ async function runRefineStage() {
         params,
       }),
     });
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+async function runUnbakeRelief(texJobId, presetKey = 'unbake_gn_smooth') {
+  if (!texJobId) return toast('Нет PBR-запуска с 4K Normal Map', 'err');
+  const presets = getUnbakePresets();
+  const cfg = presets[presetKey] || {};
+  if (presetKey === 'keep_original_sharp' || cfg.enabled === false) {
+    return toast('Выбран режим «Не выдавливать» — выберите пресет Unbake в списке выше.', 'info');
+  }
+  try {
+    setBusyUI(true, `Unbake (${presetKey}): выдавливание 4K Normal в 3D...`);
+    const res = await api('/api/tex/unbake_relief', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        job_id: texJobId,
+        preset: presetKey,
+        solver: cfg.solver || 'gn',
+        max_levels: cfg.max_levels ?? 2,
+        normal_scale: cfg.normal_scale ?? 1.0,
+        displacement_weight: cfg.displacement_weight ?? 12.0,
+      }),
+    });
+    await Promise.all([refreshJobs(), refreshModelsData()]);
+    if (res.item) {
+      const m = findModelForJob(res.item.job_id);
+      await openJob(res.item, m);
+      const uUrl = res.item.urls?.unbaked_relief_glb;
+      if (uUrl) {
+        const ub = res.unbake_relief || {};
+        await loadPrimaryMesh(uUrl, 'CuMesh Unbake 3D', {
+          faces: ub.output_faces || 0,
+          vertices: ub.output_vertices || 0,
+        });
+        state.activeViewMode = 'clay';
+        document.querySelectorAll('[data-viewmode]').forEach(x => x.classList.toggle('active-pill', x.dataset.viewmode === 'clay'));
+        state.viewer.setMode('clay');
+      }
+    }
+    setBusyUI(false, 'Готово');
+    toast(`3D-рельеф готов за ${res.unbake_relief?.total_s ?? '?'} с (${fmtFaces(res.unbake_relief?.output_faces)} △)`, 'ok');
+  } catch (e) {
+    setBusyUI(false, 'Ошибка');
+    toast(e.message, 'err');
+  }
+}
+
+async function runCuMeshPostprocess() {
+  const jid = state.currentJob?.job_id;
+  if (!jid) return toast('Выберите 3D-модель справа', 'err');
+  const preset = $('cumeshPostPreset')?.value || '';
+  const mode = $('cumeshPostMode')?.value || 'kandinsky_qem';
+  const target_faces = Number($('cumeshTargetFaces')?.value || 0);
+  const taubin_iters = Number($('cumeshTaubinIters')?.value || 0);
+  const remesh_resolution = Number($('cumeshDcRes')?.value || 384);
+  try {
+    const label = mode === 'kandinsky_qem'
+      ? 'Kandinsky резкий QEM...'
+      : (mode === 'remesh_dc' ? `CuMesh Dual Contouring ${remesh_resolution}³...` : 'CuMesh ремонт и QEM...');
+    setBusyUI(true, label);
+    const res = await api('/api/mesh/postprocess', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        job_id: jid,
+        preset,
+        mode,
+        target_faces,
+        taubin_iters,
+        remesh_resolution,
+        render_preview: true,
+      }),
+    });
+    await Promise.all([refreshJobs(), refreshModelsData()]);
+    if (res.item) {
+      const m = findModelForJob(res.item.job_id);
+      await openJob(res.item, m);
+    }
+    setBusyUI(false, 'Готово');
+    const pp = res.postprocess || {};
+    toast(`Готово (${preset || mode}) за ${pp.total_s ?? '?'} с (${fmtFaces(pp.output?.faces)} △, NM: ${pp.output?.non_manifold_edges ?? 0})`, 'ok');
   } catch (e) {
     setBusyUI(false, 'Ошибка');
     toast(e.message, 'err');
@@ -3837,32 +4083,36 @@ function renderAuditTable(items, query, statusFilter) {
 }
 
 function buildCurlSnippet() {
-  return `# 1. Пресеты и возможности
+  return `# 1. Пресеты, возможности, CuMesh GPU и MCP
 curl -s http://127.0.0.1:7868/api/capabilities
 curl -s http://127.0.0.1:7868/api/presets
 
-# 2. Генерация 3D геометрии
+# 2. Генерация 3D геометрии (с опциональным CFG Rescale)
 curl -s -X POST http://127.0.0.1:7868/api/geo/run -H "Content-Type: application/json" \\
   -d '{"preset":"for_texture_100k","test_input_slug":"space_orc_head","project":"space_orc_head"}'
 
-# 3. Статус задачи и база моделей
-curl -s http://127.0.0.1:7868/api/library/items/<JOB_ID>
-curl -s http://127.0.0.1:7868/api/library/models`;
+# 3. CuMesh GPU: выдавить 4K Normal Map в 3D-рельеф (Gauss-Newton)
+curl -s -X POST http://127.0.0.1:7868/api/tex/unbake_relief -H "Content-Type: application/json" \\
+  -d '{"job_id":"<TEX_JOB_ID>","solver":"gn","max_levels":2}'
+
+# 4. CuMesh GPU: ремонт/QEM или Dual Contouring водонепроницаемый ремеш
+curl -s -X POST http://127.0.0.1:7868/api/mesh/postprocess -H "Content-Type: application/json" \\
+  -d '{"job_id":"<JOB_ID>","mode":"repair","target_faces":0,"taubin_iters":2}'`;
 }
 
 function buildPythonSnippet() {
   return `import requests
 BASE = "http://127.0.0.1:7868"
-res = requests.post(f"{BASE}/api/geo/run", json={
-    "preset": "for_texture_100k",
-    "test_input_slug": "space_orc_head",
-    "project": "space_orc_head",
+# Также доступен проектный MCP-сервер: tools/kandinsky3d_studio_mcp.py (11 инструментов)
+ub = requests.post(f"{BASE}/api/tex/unbake_relief", json={
+    "job_id": "<TEX_JOB_ID>",
+    "solver": "gn",
+    "max_levels": 2,
 }).json()
-job_id = res["job_id"]
-tex = requests.post(f"{BASE}/api/tex/run", json={
-    "preset": "tex_ultra_4k",
-    "source_job_id": job_id,
-    "project": "space_orc_head",
+pp = requests.post(f"{BASE}/api/mesh/postprocess", json={
+    "job_id": "<JOB_ID>",
+    "mode": "remesh_dc",
+    "remesh_resolution": 384,
 }).json()`;
 }
 
@@ -3871,11 +4121,24 @@ async function loadAgentInfo() {
   try { state.presetsCatalog = await api('/api/presets'); } catch { state.presetsCatalog = {}; }
   const geoPresets = state.presetsCatalog.presets_geo || state.bootstrap?.presets_geo || {};
   const texPresets = state.presetsCatalog.presets_tex || state.bootstrap?.presets_tex || {};
+  const ppPresets = state.presetsCatalog.presets_postprocess || getPostprocessPresets();
+  const ubPresets = state.presetsCatalog.presets_unbake || getUnbakePresets();
   const targetUrl = state.capabilities?.service?.target_url || 'http://127.0.0.1:7868';
+  const cm = state.capabilities?.cumesh || {};
+  const cmBadge = cm.available
+    ? `<span class="badge badge-ok">CuMesh ${escHtml(cm.version || '0.0.2')} GPU ✓</span>`
+    : '<span class="badge badge-warn">CuMesh: перезапустите Studio</span>';
+  const mcps = state.capabilities?.mcp_servers || [
+    { name: 'kandinsky3d-studio', script: 'tools/kandinsky3d_studio_mcp.py' },
+    { name: 'kandinsky3d-geo-funes', script: 'tools/funes_pro_mcp.py' },
+  ];
+  const mcpLine = mcps.map(m => `<code>${escHtml(m.name)}</code> (${escHtml(m.script)})`).join(' · ');
 
   $('agentCapabilitiesSummary').innerHTML = `
-    <div><b>Адрес:</b> <code>${escHtml(targetUrl)}</code> · <b>Geo пресетов:</b> ${Object.keys(geoPresets).length} · <b>Tex пресетов:</b> ${Object.keys(texPresets).length}</div>
-    <div style="margin-top:4px">Endpoints: <code>/api/capabilities</code> · <code>/api/presets</code> · <code>/api/agents.md</code> · <code>/api/library/models</code></div>`;
+    <div><b>Адрес:</b> <code>${escHtml(targetUrl)}</code> · <b>Geo:</b> ${Object.keys(geoPresets).length} · <b>Tex:</b> ${Object.keys(texPresets).length} · <b>Postprocess:</b> ${Object.keys(ppPresets).length} · <b>Unbake:</b> ${Object.keys(ubPresets).length} · ${cmBadge}</div>
+    <div style="margin-top:4px"><b>Дефолты Original vs CuMesh:</b> <code>Original</code> (<code>CFG Rescale=0.0</code>, <code>Unbake=off</code>, <code>mesh_simplifier="original"</code>, postprocess <code>original</code>) — макс. мелких деталей; <code>CuMesh</code> (<code>balanced_cumesh</code>, <code>for_texture_100k_cumesh</code>, <code>cumesh_taubin0/1/2</code>) — аккуратный меш и −64% UV-швов (чуть сглаживает)</div>
+    <div style="margin-top:4px"><b>API:</b> <code>/api/capabilities</code> · <code>/api/presets</code> · <code>/api/tex/unbake_relief</code> · <code>/api/mesh/postprocess</code></div>
+    <div style="margin-top:4px"><b>MCP (локально в проекте):</b> ${mcpLine}</div>`;
 
   $('agentPresetsSummary').innerHTML = [
     ...Object.entries(geoPresets).slice(0, 6).map(([k, v]) =>

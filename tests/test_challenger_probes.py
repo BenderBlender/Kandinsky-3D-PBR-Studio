@@ -531,8 +531,9 @@ class TestUvFallback(unittest.TestCase):
         if not blender_exe.is_file():
             self.skipTest("Bundled Blender 4.1.1 not present")
 
-        # 1. uv_method='auto' falls back to Blender SmartUV when xatlas raises UVPreparationError
-        with mock.patch("kandinsky3d.uv_utils.prepare_mesh_uv", side_effect=UVPreparationError("timeout")):
+        # 1. uv_method='auto' falls back to Blender SmartUV when CuMesh & xatlas raise errors
+        with mock.patch("ui.cumesh_ops.prepare_mesh_uv_cumesh", side_effect=RuntimeError("cumesh disabled")), \
+             mock.patch("kandinsky3d.uv_utils.prepare_mesh_uv", side_effect=UVPreparationError("timeout")):
             uv_mesh, report = wrk._prepare_mesh_uv_smart(
                 mesh,
                 512,

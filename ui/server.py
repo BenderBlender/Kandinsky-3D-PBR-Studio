@@ -30,10 +30,13 @@ from ui.config import (
     HF_REPOS,
     HIDDEN_SETTINGS_AUDIT,
     LEGACY_OUTPUTS_DIR,
+    MESH_POSTPROCESS_PRESETS,
+    MESH_POSTPROCESS_PRESET_ALIASES,
     PRESET_SELECTION_GUIDE,
     REPO_ROOT,
     TEX_PRESETS,
     TMP_DIR,
+    UNBAKE_RELIEF_PRESETS,
     WORKSPACE_ROOT,
     load_studio_settings,
     pin_runtime_env,
@@ -731,6 +734,8 @@ def bootstrap():
         "defaults_tex": DEFAULT_TEX_PARAMS,
         "presets_geo": GEO_PRESETS,
         "presets_tex": TEX_PRESETS,
+        "presets_postprocess": MESH_POSTPROCESS_PRESETS,
+        "presets_unbake": UNBAKE_RELIEF_PRESETS,
         "selection_guide": PRESET_SELECTION_GUIDE,
         "hidden_audit": HIDDEN_SETTINGS_AUDIT,
         "blenders": _detect_blenders(),
@@ -760,6 +765,7 @@ def status():
             "pct": vm.percent,
         },
         "worker": WORKER.status(),
+        "cumesh": _cumesh_status(),
         "drives": _drive_free_space(),
         "hf_token_present": _hf_token_present(),
         "models": _check_models_status(settings),
@@ -878,6 +884,8 @@ def api_presets():
     return {
         "presets_geo": GEO_PRESETS,
         "presets_tex": TEX_PRESETS,
+        "presets_postprocess": MESH_POSTPROCESS_PRESETS,
+        "presets_unbake": UNBAKE_RELIEF_PRESETS,
         "defaults_geo": DEFAULT_GEO_PARAMS,
         "defaults_tex": DEFAULT_TEX_PARAMS,
         "selection_guide": PRESET_SELECTION_GUIDE,
@@ -1018,6 +1026,23 @@ def api_capabilities():
         },
         "knowledge_base": kb_mem["knowledge_base"],
         "project_memory": kb_mem["project_memory"],
+        "cumesh": _cumesh_status(),
+        "mcp_servers": [
+            {
+                "name": "kandinsky3d-studio",
+                "script": "tools/kandinsky3d_studio_mcp.py",
+                "transport": "stdio",
+                "scope": "project-local",
+                "description": "Control Kandinsky3D Studio HTTP API & CuMesh GPU tools (geo, tex, ultratex, unbake_relief, mesh_postprocess, 12-cam QA, unload).",
+            },
+            {
+                "name": "kandinsky3d-geo-funes",
+                "script": "tools/funes_pro_mcp.py",
+                "transport": "stdio",
+                "scope": "project-local",
+                "description": "Historical session archive ONLY (Funes-Pro, offline CPU). Subordinate to AGENTS.md.",
+            },
+        ],
         "runtime_invariants": AGENT_RUNTIME_RULES,
         "disk_and_vram_rules": {
             **AGENT_RUNTIME_RULES["vram_invariants"],
@@ -1058,6 +1083,8 @@ def api_capabilities():
                 for k, v in TEX_PRESETS.items()
             },
             "selection_guide": PRESET_SELECTION_GUIDE,
+            "postprocess": MESH_POSTPROCESS_PRESETS,
+            "unbake": UNBAKE_RELIEF_PRESETS,
         },
         "endpoints": {
             "discovery": [
@@ -1087,6 +1114,18 @@ def api_capabilities():
                     "path": "/api/ultratex/run",
                     "body_fields": ["preset", "test_input_slug", "image_path", "side_image_paths", "mesh_path", "source_job_id", "source_mesh_job_id", "project", "title", "tags", "params"],
                     "returns": "{ ok: true, job_id }",
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/tex/unbake_relief",
+                    "body_fields": ["job_id", "preset", "solver", "max_levels", "edge_threshold", "normal_scale", "displacement_weight"],
+                    "returns": "{ ok: true, job_id, unbake_relief }",
+                },
+                {
+                    "method": "POST",
+                    "path": "/api/mesh/postprocess",
+                    "body_fields": ["job_id", "preset", "mode", "target_faces", "remesh_resolution", "project_back", "taubin_iters"],
+                    "returns": "{ ok: true, job_id, postprocess }",
                 },
                 {"method": "POST", "path": "/api/worker/unload"},
                 {"method": "POST", "path": "/api/worker/stop"},
@@ -1311,16 +1350,22 @@ def _render_single_inspection_sync(job_id: str, settings: dict[str, Any]) -> dic
         raise FileNotFoundError("У этого запуска нет .glb меша для 12-камерного осмотра.")
     mode = "pbr" if meta.get("kind") == "tex" else "clay"
     out_sheet = job_dir / "preview" / "inspection_sheet.png"
+    closeup_dir = job_dir / "preview" / "closeup_shots"
     res = render_inspection_sheet(
         mesh_p,
         out_sheet,
         mode=mode,
         blender_path=settings.get("blender_path") or None,
+        tile_size=768,
+        closeup_dir=closeup_dir,
+        closeup_size=1024,
     )
     if not res.get("ok"):
         raise RuntimeError(res.get("error") or "Не удалось отрендерить лист осмотра 12 камер.")
     arts = dict(meta.get("artifacts") or {})
     arts["inspection_sheet"] = str(out_sheet)
+    if res.get("closeup_shots"):
+        arts["closeup_shots"] = res["closeup_shots"]
     meta["artifacts"] = arts
     lib.save_meta(job_dir, meta)
     lib.rebuild_index(backfill_thumbs=False)
@@ -1328,6 +1373,7 @@ def _render_single_inspection_sync(job_id: str, settings: dict[str, Any]) -> dic
         "item": lib.decorate_item(meta, job_dir),
         "elapsed_s": res.get("elapsed_s", 0.0),
         "cameras": res.get("cameras", 12),
+        "closeup_shots": res.get("closeup_shots", []),
     }
 
 
@@ -1347,6 +1393,7 @@ async def library_render_inspection(job_id: str):
         "item": out["item"],
         "elapsed_s": out["elapsed_s"],
         "cameras": out["cameras"],
+        "closeup_shots": out.get("closeup_shots", []),
         "model": lib.find_unified_model_for_job(job_id),
     }
 
@@ -2070,6 +2117,274 @@ def _enhance_tex_job_with_highpoly_sync(
     lib.save_meta(job_dir, meta)
     lib.rebuild_index(backfill_thumbs=False)
     return lib.decorate_item(meta, job_dir)
+
+
+def _cumesh_status() -> dict[str, Any]:
+    from ui.cumesh_ops import CUMESH_FEATURES, CUMESH_VERSION, HAS_CUMESH
+
+    return {
+        "available": bool(HAS_CUMESH),
+        "version": CUMESH_VERSION if HAS_CUMESH else "",
+        "features": list(CUMESH_FEATURES) if HAS_CUMESH else [],
+    }
+
+
+@app.post("/api/tex/unbake_relief")
+def tex_unbake_relief(body: dict[str, Any]):
+    """Recover high-poly relief geometry from a tex job's UV mesh + 4K tangent normal map."""
+    from ui.cumesh_ops import HAS_CUMESH, unbake_normal_map_to_mesh
+    from ui.preview_renderer import render_mesh_preview
+
+    if not HAS_CUMESH:
+        raise HTTPException(503, "CuMesh не установлен в этом окружении.")
+    if WORKER.busy:
+        raise HTTPException(409, "GPU-воркер занят другой задачей.")
+
+    job_id = str(body.get("job_id") or "").strip()
+    if not job_id:
+        raise HTTPException(400, "Укажите 'job_id' PBR-запуска.")
+    job_dir = lib.find_job_dir(job_id)
+    if not job_dir or not (job_dir / "metadata.json").is_file():
+        raise HTTPException(404, f"Запуск '{job_id}' не найден.")
+    meta = lib.load_meta(job_dir)
+    if meta.get("kind") != "tex":
+        raise HTTPException(400, f"Запуск '{job_id}' не является PBR-текстурированием.")
+
+    low_glb = lib.resolve_subdir_file(job_dir, "textures", "textured_mesh.glb")
+    norm_png = lib.resolve_subdir_file(job_dir, "textures", "baked_normal.png")
+    if not low_glb or not low_glb.is_file():
+        raise HTTPException(404, "В запуске отсутствует textured_mesh.glb.")
+    if not norm_png or not norm_png.is_file():
+        raise HTTPException(404, "В запуске отсутствует baked_normal.png (сначала выполните Метод 1).")
+
+    preset_key = str(body.get("preset") or "").strip()
+    if preset_key:
+        if preset_key not in UNBAKE_RELIEF_PRESETS:
+            raise HTTPException(400, f"Неизвестный пресет Unbake: '{preset_key}'.")
+        p_cfg = UNBAKE_RELIEF_PRESETS[preset_key]
+        if not p_cfg.get("enabled", True):
+            raise HTTPException(
+                400,
+                "Выбран режим 'keep_original_sharp' (без Unbake — исходная резкая сетка + 4K Normal). Выберите пресет unbake_* для выдавливания.",
+            )
+    else:
+        p_cfg = {}
+
+    solver = str(body.get("solver") or p_cfg.get("solver") or "gn").strip().lower()
+    if solver not in ("gn", "pcg"):
+        raise HTTPException(400, "solver должен быть 'gn' или 'pcg'.")
+    max_levels = int(body.get("max_levels") if body.get("max_levels") not in (None, "") else p_cfg.get("max_levels", 2))
+    raw_thr = body.get("edge_threshold")
+    edge_threshold = float(raw_thr) if raw_thr not in (None, "", 0) else None
+    normal_scale = float(
+        body.get("normal_scale") if body.get("normal_scale") not in (None, "") else p_cfg.get("normal_scale", 1.0)
+    )
+    displacement_weight = float(
+        body.get("displacement_weight")
+        if body.get("displacement_weight") not in (None, "")
+        else p_cfg.get("displacement_weight", 12.0)
+    )
+    settings = _effective_settings(load_studio_settings())
+
+    WORKER.busy = True
+    WORKER.current_job = {"job_id": job_id, "kind": "unbake_relief"}
+    try:
+        if WORKER.proc is not None and WORKER.proc.poll() is None:
+            try:
+                WORKER.send_command("unload", {}, settings, timeout=60)
+                WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
+            except Exception:
+                pass
+        d_geom = job_dir / "geometry"
+        d_prev = job_dir / "preview"
+        d_geom.mkdir(parents=True, exist_ok=True)
+        d_prev.mkdir(parents=True, exist_ok=True)
+        out_glb = d_geom / "unbaked_relief.glb"
+        stats = unbake_normal_map_to_mesh(
+            low_glb,
+            norm_png,
+            out_glb,
+            solver=solver,
+            edge_threshold=edge_threshold,
+            max_levels=max_levels,
+            normal_scale=normal_scale,
+            displacement_weight=displacement_weight,
+        )
+        if preset_key:
+            stats["preset"] = preset_key
+        arts = dict(meta.get("artifacts") or {})
+        arts["unbaked_relief_glb"] = str(out_glb)
+        sheet_p = d_prev / "unbaked_clay_sheet.png"
+        prev_res = render_mesh_preview(
+            out_glb,
+            sheet_path=sheet_p,
+            thumb_path=None,
+            mode="clay",
+            blender_path=settings.get("blender_path") or None,
+        )
+        if prev_res.get("ok") and sheet_p.is_file():
+            arts["unbaked_clay_sheet"] = str(sheet_p)
+        hp_stats = dict(meta.get("highpoly_pbr_stats") or {})
+        hp_stats["unbake_relief"] = stats
+        meta["artifacts"] = arts
+        meta["highpoly_pbr_stats"] = hp_stats
+        lib.save_meta(job_dir, meta)
+        lib.rebuild_index(backfill_thumbs=False)
+        decorated = lib.decorate_item(meta, job_dir)
+        BROKER.publish({"type": "job_done", "job": decorated})
+        return {"ok": True, "job_id": job_id, "unbake_relief": stats, "item": decorated}
+    except Exception as exc:
+        raise HTTPException(500, f"Ошибка обратного запекания: {exc}") from exc
+    finally:
+        WORKER.busy = False
+        WORKER.current_job = None
+
+
+@app.post("/api/mesh/postprocess")
+def mesh_postprocess(body: dict[str, Any]):
+    """Run CuMesh GPU repair / Taubin / QEM or narrow-band Dual Contouring into a derived Geo job."""
+    from ui.cumesh_ops import HAS_CUMESH, postprocess_mesh_cumesh
+    from ui.preview_renderer import render_mesh_preview
+
+    if not HAS_CUMESH:
+        raise HTTPException(503, "CuMesh не установлен в этом окружении.")
+    if WORKER.busy:
+        raise HTTPException(409, "GPU-воркер занят другой задачей.")
+
+    src_job_id = str(body.get("job_id") or "").strip()
+    if not src_job_id:
+        raise HTTPException(400, "Укажите 'job_id' исходного запуска.")
+    src_dir = lib.find_job_dir(src_job_id)
+    if not src_dir or not (src_dir / "metadata.json").is_file():
+        raise HTTPException(404, f"Запуск '{src_job_id}' не найден.")
+    src_meta = lib.load_meta(src_dir)
+    src_glb = (
+        lib.resolve_subdir_file(src_dir, "geometry", "detail.glb")
+        or lib.resolve_subdir_file(src_dir, "geometry", "unbaked_relief.glb")
+        or lib.resolve_subdir_file(src_dir, "geometry", "coarse.glb")
+        or lib.resolve_subdir_file(src_dir, "textures", "textured_mesh.glb")
+    )
+    if not src_glb or not src_glb.is_file():
+        raise HTTPException(404, f"В запуске '{src_job_id}' не найден входной 3D-меш.")
+
+    preset_key = str(body.get("preset") or "").strip()
+    if preset_key:
+        preset_key = MESH_POSTPROCESS_PRESET_ALIASES.get(preset_key, preset_key)
+        if preset_key not in MESH_POSTPROCESS_PRESETS:
+            raise HTTPException(400, f"Неизвестный пресет постобработки: '{preset_key}'.")
+        pp_cfg = MESH_POSTPROCESS_PRESETS[preset_key]
+    else:
+        pp_cfg = {}
+
+    pp_mode = str(body.get("mode") or pp_cfg.get("mode") or "repair").strip().lower()
+    if pp_mode not in ("kandinsky_qem", "repair", "remesh_dc"):
+        raise HTTPException(400, "mode должен быть 'kandinsky_qem', 'repair' или 'remesh_dc'.")
+    target_faces = int(body.get("target_faces") or 0)
+    remesh_resolution = int(
+        body.get("remesh_resolution")
+        if body.get("remesh_resolution") not in (None, "")
+        else pp_cfg.get("remesh_resolution", 384)
+    )
+    remesh_band = float(body.get("remesh_band") if body.get("remesh_band") is not None else 1.5)
+    project_back = float(body.get("project_back") if body.get("project_back") is not None else 0.6)
+    taubin_iters = int(
+        body.get("taubin_iters")
+        if body.get("taubin_iters") not in (None, "")
+        else pp_cfg.get("taubin_iters", 0)
+    )
+    max_hole_perimeter = float(body.get("max_hole_perimeter") if body.get("max_hole_perimeter") is not None else 0.05)
+    min_component_area_ratio = float(
+        body.get("min_component_area_ratio") if body.get("min_component_area_ratio") is not None else 0.0005
+    )
+    render_preview = bool(body.get("render_preview", True))
+    settings = _effective_settings(load_studio_settings())
+
+    project = lib.sanitize_slug(src_meta.get("project") or "default", "default")
+    asset_group_id = src_meta.get("asset_group_id") or src_job_id
+    new_job_id = f"geo_{time.strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+    layout = lib.create_asset_layout(project, new_job_id)
+
+    WORKER.busy = True
+    WORKER.current_job = {"job_id": new_job_id, "kind": "mesh_postprocess"}
+    try:
+        if WORKER.proc is not None and WORKER.proc.poll() is None:
+            try:
+                WORKER.send_command("unload", {}, settings, timeout=60)
+                WORKER.models_loaded = {"geo": False, "tex": False, "ultratex": False}
+            except Exception:
+                pass
+        out_glb = layout["geometry"] / "detail.glb"
+        stats = postprocess_mesh_cumesh(
+            src_glb,
+            out_glb,
+            mode=pp_mode,
+            target_faces=target_faces,
+            remesh_resolution=remesh_resolution,
+            remesh_band=remesh_band,
+            project_back=project_back,
+            taubin_iters=taubin_iters,
+            max_hole_perimeter=max_hole_perimeter,
+            min_component_area_ratio=min_component_area_ratio,
+        )
+        if preset_key:
+            stats["preset"] = preset_key
+        arts: dict[str, Any] = {"detail_glb": str(out_glb), "primary_mesh": str(out_glb)}
+        if render_preview:
+            prev_res = render_mesh_preview(
+                out_glb,
+                sheet_path=layout["preview"] / "clay_sheet.png",
+                thumb_path=layout["preview"] / "thumb.png",
+                mode="clay",
+                blender_path=settings.get("blender_path") or None,
+            )
+            if prev_res.get("ok"):
+                arts["clay_sheet"] = str(layout["preview"] / "clay_sheet.png")
+                arts["thumb"] = str(layout["preview"] / "thumb.png")
+
+        eff_preset = preset_key or f"cumesh_{pp_mode}"
+        new_meta = {
+            "schema_version": 2,
+            "job_id": new_job_id,
+            "title": str(body.get("title") or f"{src_meta.get('title', src_job_id)} [{eff_preset}]"),
+            "project": project,
+            "preset": eff_preset,
+            "asset_group_id": asset_group_id,
+            "tags": sorted(set((src_meta.get("tags") or []) + ["postprocess", pp_mode] + ([preset_key] if preset_key else []))),
+            "favorite": False,
+            "rating": 0,
+            "notes": "",
+            "kind": "geo",
+            "mode": f"cumesh_{pp_mode}",
+            "status": "done",
+            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "image_path": src_meta.get("image_path") or "",
+            "source_job_id": src_job_id,
+            "params": {
+                "mode": f"cumesh_{pp_mode}",
+                "target_faces": target_faces,
+                "remesh_resolution": remesh_resolution,
+                "remesh_band": remesh_band,
+                "project_back": project_back,
+                "taubin_iters": taubin_iters,
+                "max_hole_perimeter": max_hole_perimeter,
+                "min_component_area_ratio": min_component_area_ratio,
+                "render_preview": render_preview,
+            },
+            "artifacts": arts,
+            "timings": {"total": stats["total_s"], "gpu": stats["gpu_s"]},
+            "mesh_stats": {"detail": stats["output"]},
+            "postprocess_stats": stats,
+        }
+        lib.save_meta(layout["root"], new_meta)
+        lib.rebuild_index(backfill_thumbs=False)
+        decorated = lib.decorate_item(new_meta, layout["root"])
+        BROKER.publish({"type": "job_done", "job": decorated})
+        return {"ok": True, "job_id": new_job_id, "postprocess": stats, "item": decorated}
+    except Exception as exc:
+        raise HTTPException(500, f"Ошибка CuMesh постобработки: {exc}") from exc
+    finally:
+        WORKER.busy = False
+        WORKER.current_job = None
 
 
 @app.post("/api/tex/enhance_highpoly")

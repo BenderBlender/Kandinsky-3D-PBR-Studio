@@ -1135,6 +1135,7 @@ def bake_high_to_low_normal_map(
     occlusion_strength: float = 0.78,
     cavity_albedo_strength: float = 0.0,
     cavity_roughness_strength: float = 0.03,
+    use_cumesh_bvh: bool = True,
 ) -> dict[str, Any]:
     """Bake a 4K OpenGL/+Y Tangent-Space Normal Map (+ 4K AO & 1.5M Curvature Cavity) onto `low_tex_glb_path`."""
     t_total = time.perf_counter()
@@ -1183,13 +1184,20 @@ def bake_high_to_low_normal_map(
     n_texels = surface["normal_flat"]
     timings["uv_rasterize"] = round(time.perf_counter() - t0, 3)
 
-    # 2. Build cKDTree over 1.5M high-poly centroids (chunked queries to save peak RAM)
-    t0 = time.perf_counter()
-    c_high = (v_high[f_high[:, 0]] + v_high[f_high[:, 1]] + v_high[f_high[:, 2]]) * (1.0 / 3.0)
-    tree = cKDTree(c_high)
+    # 2. Acceleration structure: GPU BVH Tier-0 (CuMesh) with lazy CPU cKDTree fallback for thin walls
+    from ui.cumesh_ops import HAS_CUMESH, _CuMesh as _CuMeshClass
+
+    bvh_active = bool(use_cumesh_bvh and HAS_CUMESH and device.type == "cuda" and _CuMeshClass is not None)
+    tree: cKDTree | None = None
+    cm_high = None
+    f_high_i32_t: torch.Tensor | None = None
     k1 = min(int(k_candidates), len(f_high))
     k2 = min(int(k_retry_candidates), len(f_high))
-    timings["kdtree_build"] = round(time.perf_counter() - t0, 3)
+    if not bvh_active:
+        t0 = time.perf_counter()
+        c_high = (v_high[f_high[:, 0]] + v_high[f_high[:, 1]] + v_high[f_high[:, 2]]) * (1.0 / 3.0)
+        tree = cKDTree(c_high)
+        timings["kdtree_build"] = round(time.perf_counter() - t0, 3)
 
     # 3. Scale-invariant projection + retry + neutral fallback + TBN + optional 4K AO/Cavity on CUDA
     t0 = time.perf_counter()
@@ -1209,11 +1217,22 @@ def bake_high_to_low_normal_map(
     f_low_t = torch.as_tensor(f_low, device=device, dtype=torch.int64)
     tan_low_t = torch.as_tensor(tan_low, device=device, dtype=torch.float32)
 
+    if bvh_active:
+        tb_start = time.perf_counter()
+        f_high_i32_t = f_high_t.to(dtype=torch.int32).contiguous()
+        cm_high = _CuMeshClass()
+        cm_high.init(v_high_t, f_high_i32_t)
+        cm_high.build_bvh()
+        torch.cuda.synchronize()
+        timings["bvh_build"] = round(time.perf_counter() - tb_start, 3)
+        t0 = time.perf_counter()
+
     baked_rgb_flat = np.empty((len(flat_idx), 3), dtype=np.uint8)
     baked_ao_flat = np.full(len(flat_idx), 255, dtype=np.uint8) if bake_ao_cavity else None
     baked_cav_flat = np.full(len(flat_idx), 128, dtype=np.uint8) if bake_ao_cavity else None
     all_dists = np.empty(len(flat_idx), dtype=np.float32)
     retry_texels = 0
+    bvh_direct_hits = 0
     fallback_neutral_texels = 0
 
     def _eval_candidates_gpu(p_b: torch.Tensor, nl_b: torch.Tensor, cf_b: torch.Tensor):
@@ -1255,29 +1274,70 @@ def bake_high_to_low_normal_map(
             best_cav,
         )
 
-    batch_size = 262_144 if res >= 8192 else 650_000
+    batch_size = 262_144 if res >= 8192 else (500_000 if bvh_active else 650_000)
+    t_bvh = 0.0
     t_kd = 0.0
+    t_kd_lazy_build = 0.0
     with torch.no_grad():
         for start in range(0, len(flat_idx), batch_size):
             end = min(start + batch_size, len(flat_idx))
-            tk0 = time.perf_counter()
-            _, cand_chunk = tree.query(p_texels[start:end], k=k1, workers=-1)
-            if cand_chunk.ndim == 1:
-                cand_chunk = cand_chunk[:, None]
-            t_kd += time.perf_counter() - tk0
-
             p_b = torch.as_tensor(p_texels[start:end], device=device, dtype=torch.float32)
             nl_b = torch.as_tensor(n_texels[start:end], device=device, dtype=torch.float32)
             fid_b = torch.as_tensor(face_ids[start:end], device=device, dtype=torch.int64)
             w_b = torch.as_tensor(bary_low[start:end], device=device, dtype=torch.float32)
-            cf_b = torch.as_tensor(cand_chunk, device=device, dtype=torch.int64)
 
-            nh_best, best_d, has_compat, cl_best, cav_best = _eval_candidates_gpu(p_b, nl_b, cf_b)
+            if bvh_active and cm_high is not None:
+                tb0 = time.perf_counter()
+                qres = cm_high.closest_points(
+                    p_b,
+                    return_distance=True,
+                    return_point=True,
+                    return_barycentric=True,
+                    return_hit=True,
+                )
+                torch.cuda.synchronize()
+                t_bvh += time.perf_counter() - tb0
 
-            # Retry non-compatible texels with wider k2=48 search in bounded 32k sub-batches
+                bvh_fid = qres["face_id"].long()
+                bvh_bary = qres["barycentric"]
+                best_d = qres["distance"]
+                cl_best = qres["point"]
+                win_tri = f_high_t[bvh_fid]
+                nh_best = F.normalize(
+                    n_high_t[win_tri[:, 0]] * bvh_bary[:, 0:1]
+                    + n_high_t[win_tri[:, 1]] * bvh_bary[:, 1:2]
+                    + n_high_t[win_tri[:, 2]] * bvh_bary[:, 2:3],
+                    dim=-1,
+                )
+                cav_best = None
+                if cavity_high_t is not None:
+                    cav_best = (
+                        cavity_high_t[win_tri[:, 0]] * bvh_bary[:, 0]
+                        + cavity_high_t[win_tri[:, 1]] * bvh_bary[:, 1]
+                        + cavity_high_t[win_tri[:, 2]] * bvh_bary[:, 2]
+                    )
+                cos_align = (nh_best * nl_b).sum(dim=-1)
+                has_compat = (cos_align >= min_normal_cos) & (best_d <= max_proj_dist_cap)
+                bvh_direct_hits += int(has_compat.sum().item())
+            else:
+                tk0 = time.perf_counter()
+                assert tree is not None
+                _, cand_chunk = tree.query(p_texels[start:end], k=k1, workers=-1)
+                if cand_chunk.ndim == 1:
+                    cand_chunk = cand_chunk[:, None]
+                t_kd += time.perf_counter() - tk0
+                cf_b = torch.as_tensor(cand_chunk, device=device, dtype=torch.int64)
+                nh_best, best_d, has_compat, cl_best, cav_best = _eval_candidates_gpu(p_b, nl_b, cf_b)
+
+            # Retry non-compatible texels with wider k2=48 search in bounded 32k sub-batches (lazy cKDTree build)
             miss_idx = torch.nonzero(~has_compat, as_tuple=True)[0]
-            if len(miss_idx) > 0 and k2 > k1:
+            if len(miss_idx) > 0 and k2 > 0:
                 retry_texels += int(len(miss_idx))
+                if tree is None:
+                    tkb = time.perf_counter()
+                    c_high = (v_high[f_high[:, 0]] + v_high[f_high[:, 1]] + v_high[f_high[:, 2]]) * (1.0 / 3.0)
+                    tree = cKDTree(c_high)
+                    t_kd_lazy_build += time.perf_counter() - tkb
                 miss_cpu = miss_idx.cpu().numpy()
                 tk0 = time.perf_counter()
                 _, cand_retry = tree.query(p_texels[start:end][miss_cpu], k=k2, workers=-1)
@@ -1338,9 +1398,13 @@ def bake_high_to_low_normal_map(
                 baked_ao_flat[start:end] = torch.clamp(torch.round(full_ao * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
                 baked_cav_flat[start:end] = torch.clamp(torch.round((cav_best * 0.5 + 0.5) * 255.0), 0.0, 255.0).to(torch.uint8).cpu().numpy()
 
-    del cavity_high_t, ao_dome
+    del cavity_high_t, ao_dome, cm_high, f_high_i32_t
+    if bvh_active:
+        timings["bvh_query"] = round(t_bvh, 3)
+        if t_kd_lazy_build > 0:
+            timings["kdtree_build"] = round(t_kd_lazy_build, 3)
     timings["kdtree_query"] = round(t_kd, 3)
-    timings["cuda_normal_bake"] = round(max(time.perf_counter() - t0 - t_kd, 0.001), 3)
+    timings["cuda_normal_bake"] = round(max(time.perf_counter() - t0 - t_kd - t_bvh - t_kd_lazy_build, 0.001), 3)
     peak_vram_gb = round(torch.cuda.max_memory_allocated() / (1024**3), 2) if device.type == "cuda" else 0.0
     if device.type == "cuda":
         torch.cuda.empty_cache()
@@ -1462,6 +1526,8 @@ def bake_high_to_low_normal_map(
         "mixed_tangent_sign_faces": mixed_sign_faces,
         "projection_retry_texels": retry_texels,
         "projection_fallback_neutral_texels": fallback_neutral_texels,
+        "bvh_active": bvh_active,
+        "bvh_direct_hit_pct": round(100.0 * bvh_direct_hits / max(len(flat_idx), 1), 2) if bvh_active else 0.0,
         "mean_projection_dist": round(float(all_dists.mean()) if len(all_dists) else 0.0, 6),
         "projection_dist_p95": round(float(p95), 6),
         "projection_dist_p99": round(float(p99), 6),

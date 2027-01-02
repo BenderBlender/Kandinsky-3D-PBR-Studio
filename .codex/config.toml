@@ -5,3 +5,11 @@ args = ["-B", "-X", "utf8", 'M:\Neyrosety\Kandinsky3D-geo\tools\funes_pro_mcp.py
 cwd = 'M:\Neyrosety\Kandinsky3D-geo'
 startup_timeout_sec = 60
 tool_timeout_sec = 120
+
+# Kandinsky3D Studio HTTP API + CuMesh GPU project-local MCP server
+[mcp_servers.kandinsky3d_studio]
+command = 'M:\Neyrosety\Kandinsky3D-geo\.venv\Scripts\python.exe'
+args = ["-B", "-X", "utf8", 'M:\Neyrosety\Kandinsky3D-geo\tools\kandinsky3d_studio_mcp.py']
+cwd = 'M:\Neyrosety\Kandinsky3D-geo'
+startup_timeout_sec = 30
+tool_timeout_sec = 600

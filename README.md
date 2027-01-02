@@ -9,8 +9,8 @@
 [![GPU Target](https://img.shields.io/badge/GPU-RTX%204090%20(24%20GB%20VRAM)-76b900?style=for-the-badge&logo=nvidia&logoColor=white)](#инженерная-стабилизация-windows--rtx-4090)
 [![3D Viewport](https://img.shields.io/badge/Viewport-Three.js%200.170%20%2B%20GTAO%20%2B%20AgX-2dd4bf?style=for-the-badge)](#профессиональный-офлайн-3d-вьюер-threejs-01700)
 [![High-Poly PBR](https://img.shields.io/badge/High--Poly%20PBR-4K%20Normal%20%2B%201.5M%20UV-f59e0b?style=for-the-badge)](#главная-инновация-high-poly-pbr-enhancement-engine)
-[![Release](https://img.shields.io/badge/Release-v4.0%20Dual--Engine-8b5cf6?style=for-the-badge)](docs/RELEASE_v4.0.md)
-[![Tests](https://img.shields.io/badge/Tests-40%20tests-10b981?style=for-the-badge)](#проверка-и-автотесты)
+[![Release](https://img.shields.io/badge/Release-v4.1%20CuMesh%20GPU-8b5cf6?style=for-the-badge)](docs/RELEASE_v4.1.md)
+[![Tests](https://img.shields.io/badge/Tests-54%20tests-10b981?style=for-the-badge)](#проверка-и-автотесты)
 
 <br/>
 
@@ -22,7 +22,22 @@
 
 ---
 
-## 🆕 Новое в v4.0 — Dual-Engine 4K / 8K PBR
+## 🆕 Новое в v4.1 — TRELLIS.3 `CuMesh` GPU, Пресеты `Original` vs `CuMesh` & MCP
+
+<img src="docs/images/v4.1/v41_hero_eq125k_redwax.jpg" alt="Kandinsky3D Studio v4.1 — честное сравнение на 125k: Original redecode vs CuMesh Taubin=0" width="100%"/>
+
+- **`CuMesh 0.0.2` на Windows (CUDA 12.8 без `nvdiffrast`):** GPU UV-развёртка (`−30..42%` швов, `+9.2..14.1 п.п.` упаковки, `0` потерь 3D-деталей) и `GPU BVH Tier-0` в Методе 1 (до **`23×` быстрее** поиск точек, **`PSNR 73.7 dB`**, `0.0056°`).
+- **Режим `X-Ray` во вьюере:** рентген-осмотр толщины стенок, креплений и внутренних флоатеров.
+- **Честные пресеты «Резкость vs Сглаживание» (`POST /api/mesh/postprocess`, `POST /api/tex/unbake_relief`):** по умолчанию везде резкий **`Original`** (`2.6×` точнее на кромках, `CFG Rescale=0.0`, `Unbake=off`); отдельные пресеты **`CuMesh`** (`Taubin=0/1/2`, `Dual Contouring 384³`, `−64%` швов, `13.5×` меньше иголок, ремонт дыр за `0.17 с`).
+- **Проектный MCP `kandinsky3d-studio` (`11` инструментов):** Geo, Tex, UltraTex, High-Poly, `CuMesh` Postprocess/Unbake, 12-cam QA и управление VRAM.
+- **Крупный стандарт 3D QA (`1024px+`):** `render_inspection` строит лист `3072×2388` (`tile_size=768`) + 6 отдельных `1024×1024` кадров в `preview/closeup_shots/`.
+- **База знаний #06 и автотесты:** скилл `06_trellis3_cumesh_and_presets` + пересобранные PDF и **10 новых тестов** (`54` всего).
+
+➡ **Подробная рекламная брошюра v4.1 с замерами и A/B иллюстрациями:** [docs/RELEASE_v4.1.md](docs/RELEASE_v4.1.md) · Предыдущий релиз: [docs/RELEASE_v4.0.md](docs/RELEASE_v4.0.md) · [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)
+
+---
+
+## Новое в v4.0 — Dual-Engine 4K / 8K PBR
 
 <img src="docs/images/v4/v4_zombie_evolution.jpg" alt="Kandinsky3D Studio v4.0 — сравнение v3.x, SuperTex 4K и UltraTex FLUX.2 8K" width="100%"/>
 
@@ -318,8 +333,9 @@ stop_studio.bat
 
 ## Проверка и автотесты
 
-Все 40 тест-методов из [`tests/`](tests/) изолированы в `.tmp/` (часть новых тестов в `test_supertex_and_ultratex.py` требует CUDA и локальных весов `~10.5 GB`):
+Все 54 тест-метода из [`tests/`](tests/) изолированы в `.tmp/` (часть тестов требует CUDA и локальных весов `~10.5 GB` для `UltraTex`):
 
+- [`tests/test_cumesh_trellis3.py`](tests/test_cumesh_trellis3.py) — 10 тестов `TRELLIS.3 CuMesh` (BVH, сохранность вырожд. граней при UV, тонкие стенки, V-flip `Unbake GN/PCG`, ремонт дыр / `DC`, `CFG Rescale`, API `/api/mesh/postprocess` и `/api/tex/unbake_relief`, MCP `11` инструментов, пресеты `Original` vs `CuMesh`).
 - [`tests/test_supertex_and_ultratex.py`](tests/test_supertex_and_ultratex.py) — 12 тестов для Dual-Engine v4.0 (`4x-UltraSharp`, SH9 de-lit, PBR-регуляризатор, TexVerse G-buffer, 4K AO/Cavity + `occlusionTexture`, VRAM-мьютекс, FP8/RoPE/SLA, `/api/ultratex/run`).
 - [`tests/test_highpoly_pbr.py`](tests/test_highpoly_pbr.py) — тест субмиллиметровых барицентриков (`L = 0.0005`), адаптивного `cKDTree`-переноса UV на крупных треугольниках, проверки знака тангентов Lengyel (`+1`/`-1`) на зеркальных UV-островах и e2e прогон запекания Normal Map + переноса UV.
 - [`tests/test_api_and_presets.py`](tests/test_api_and_presets.py) — e2e тесты FastAPI-эндпоинтов (`/api/bootstrap`, `/api/presets`, `/api/capabilities`, `/api/geo/run`, `/api/tex/run`, `rebake_def`, `rediffuse_tex`, загрузка 3D-превью).

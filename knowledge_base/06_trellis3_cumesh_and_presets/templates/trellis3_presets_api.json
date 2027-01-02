@@ -1,0 +1,42 @@
+{
+  "postprocess_original_default": {
+    "endpoint": "POST /api/mesh/postprocess",
+    "body": {
+      "job_id": "<geo_or_tex_job_id>",
+      "preset": "original",
+      "target_faces": 125000,
+      "render_preview": true
+    }
+  },
+  "postprocess_cumesh_taubin0": {
+    "endpoint": "POST /api/mesh/postprocess",
+    "body": {
+      "job_id": "<geo_or_tex_job_id>",
+      "preset": "cumesh_taubin0",
+      "target_faces": 125000,
+      "render_preview": true
+    }
+  },
+  "postprocess_cumesh_taubin1": {
+    "endpoint": "POST /api/mesh/postprocess",
+    "body": {
+      "job_id": "<geo_or_tex_job_id>",
+      "preset": "cumesh_taubin1",
+      "target_faces": 125000,
+      "render_preview": true
+    }
+  },
+  "geo_100k_original_vs_cumesh": {
+    "endpoint": "POST /api/geo/run",
+    "original_body": { "preset": "for_texture_100k", "test_input_slug": "space_orc_head", "project": "demo_original" },
+    "cumesh_body": { "preset": "for_texture_100k_cumesh", "test_input_slug": "space_orc_head", "project": "demo_cumesh" }
+  },
+  "geo_stylized_cfg_rescale": {
+    "endpoint": "POST /api/geo/run",
+    "body": { "preset": "stylized_smooth_cfg", "test_input_slug": "space_orc_head", "project": "demo_stylized" }
+  },
+  "unbake_coarse_external_only": {
+    "endpoint": "POST /api/tex/unbake_relief",
+    "body": { "job_id": "<tex_job_id_with_baked_normal>", "preset": "unbake_pcg_coarse" }
+  }
+}

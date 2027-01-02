@@ -30,6 +30,7 @@ EXPECTED_SKILLS = [
     "03_highpoly_relief_normal_ao_uv",
     "04_visual_qa_12cam_and_studio_api",
     "05_funes_project_memory",
+    "06_trellis3_cumesh_and_presets",
 ]
 
 

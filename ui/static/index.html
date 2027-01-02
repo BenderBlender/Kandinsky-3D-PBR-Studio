@@ -162,7 +162,7 @@
           <div class="pro-only" style="margin-top:8px">
             <div class="field-row">
               <div class="field">
-                <div class="field-label">Все пресеты (14)</div>
+                <div class="field-label">Все пресеты</div>
                 <select id="geoPreset"></select>
               </div>
               <div class="field">
@@ -297,9 +297,10 @@
                   <input type="range" id="geo_coarse_cfg" min="0" max="10" step="0.1" value="3.0" />
                 </div>
               </div>
-              <div class="field-row-3">
+              <div class="field-row">
                 <div class="field"><div class="field-label">CFG Start</div><input type="number" id="geo_coarse_cfg_start" min="0" max="1" step="0.05" value="0.5" /></div>
                 <div class="field"><div class="field-label">CFG End</div><input type="number" id="geo_coarse_cfg_end" min="0" max="1" step="0.05" value="1.0" /></div>
+                <div class="field"><div class="field-label">CFG Rescale</div><input type="number" id="geo_coarse_cfg_rescale" min="0" max="1" step="0.05" value="0.0" title="TRELLIS.3 CFG Rescale: 0 = выкл, 0.5–0.7 снижает раздувание на высоком CFG" /></div>
                 <div class="field"><div class="field-label">Shift</div><input type="number" id="geo_coarse_shift" min="0.1" max="12" step="0.1" value="3.0" /></div>
               </div>
               <div class="field-row">
@@ -324,11 +325,13 @@
                   <input type="range" id="geo_detail_cfg" min="0" max="10" step="0.1" value="3.0" />
                 </div>
               </div>
-              <div class="field-row-3">
+              <div class="field-row">
                 <div class="field"><div class="field-label">CFG Start</div><input type="number" id="geo_detail_cfg_start" min="0" max="1" step="0.05" value="0.5" /></div>
                 <div class="field"><div class="field-label">CFG End</div><input type="number" id="geo_detail_cfg_end" min="0" max="1" step="0.05" value="1.0" /></div>
+                <div class="field"><div class="field-label">CFG Rescale</div><input type="number" id="geo_detail_cfg_rescale" min="0" max="1" step="0.05" value="0.0" title="TRELLIS.3 CFG Rescale: 0.0 = выкл (резко, по умолчанию); 0.35–0.70 = сглаживание и стилизация" /></div>
                 <div class="field"><div class="field-label">Shift</div><input type="number" id="geo_detail_shift" min="0.1" max="12" step="0.1" value="3.0" /></div>
               </div>
+              <div class="hint" style="margin-top:2px;line-height:1.35">💡 <b>CFG Rescale</b>: по умолчанию <b>0.0</b> (максимальная резкость и микрорельеф). Значения <b>0.35–0.70</b> сглаживают мелкие детали и убирают «раздувание» при высоком CFG — включайте для стилизации или выберите пресет <i>Style / Стилизация (CFG Rescale)</i>.</div>
               <div class="field-row">
                 <select id="geo_detail_scheduler">
                   <option value="euler">Euler (default)</option>
@@ -361,6 +364,14 @@
               <div class="field-row">
                 <label class="switch-label"><input type="checkbox" id="geo_multiwave_qem" checked /> <span>multiwave_qem</span></label>
                 <label class="switch-label"><input type="checkbox" id="geo_remove_separated_components" checked /> <span>Удалять floaters</span></label>
+              </div>
+              <div class="field">
+                <div class="field-label">Структура сетки (QEM упрощатель)</div>
+                <select id="geo_mesh_simplifier">
+                  <option value="original" selected>Original — исходная структура (макс. мелких деталей)</option>
+                  <option value="cumesh">CuMesh (Taubin=0) — аккуратный меш, чуть сглаживает</option>
+                  <option value="cumesh_taubin1">CuMesh (Taubin=1) — аккуратный меш + выравнивание</option>
+                </select>
               </div>
               <div class="field-row">
                 <label class="switch-label"><input type="checkbox" id="geo_return_orig_mesh" /> <span>Сырой FMC</span></label>
@@ -479,6 +490,54 @@
           <div class="inline-switch-row">
             <label class="switch-label"><input type="checkbox" id="refineAuditIntersections" /> <span>Проверить самопересечения</span></label>
           </div>
+        </div>
+
+        <div class="studio-block">
+          <div class="block-head">
+            <span>⚡ Быстрое упрощение и ремонт меша (~0.2 с GPU)</span>
+            <span class="badge badge-info">БЕЗ ЛАТЕНТОВ</span>
+          </div>
+          <div class="field">
+            <div class="field-label">Пресет обработки (для любого активного .glb)</div>
+            <select id="cumeshPostPreset">
+              <option value="original" selected>★ Original — исходная структура (макс. мелких деталей, по умолчанию)</option>
+              <option value="cumesh_taubin0">CuMesh (Taubin=0) — аккуратный меш под UV (−64% швов, чуть сглаживает)</option>
+              <option value="cumesh_taubin1">CuMesh (Taubin=1) — аккуратный меш + 1 шаг мягкого выравнивания</option>
+              <option value="cumesh_taubin2">CuMesh (Taubin=2) — гладкий меш (полировка для стилизации)</option>
+              <option value="cumesh_remesh_dc">CuMesh Dual Contouring 384³ — перестройка битых сеток (особые случаи)</option>
+            </select>
+          </div>
+          <div id="cumeshPostPresetHint" class="hint" style="margin-top:4px;line-height:1.35">Прямое упрощение любого .glb (~0.2 с GPU, без .pt латентов). Сохраняет оригинальную структуру и максимум мелких деталей (в 2.6× точнее на острых кромках; оставляет больше узких треугольников).</div>
+          <div class="field" style="margin-top:6px">
+            <div class="field-label">Режим ядра</div>
+            <select id="cumeshPostMode">
+              <option value="kandinsky_qem" selected>Kandinsky QEM (исходный резкий)</option>
+              <option value="repair">CuMesh Режим 1: Ремонт дыр + Taubin + QEM</option>
+              <option value="remesh_dc">CuMesh Режим 2: Dual Contouring ремеш</option>
+            </select>
+          </div>
+          <div class="field-row" style="margin-top:6px">
+            <div class="field">
+              <div class="field-label">Грани (0 = авто 50%)</div>
+              <input type="number" id="cumeshTargetFaces" value="0" step="25000" min="0" />
+            </div>
+            <div class="field hidden" id="cumeshTaubinWrap">
+              <div class="field-label">Taubin шаги</div>
+              <input type="number" id="cumeshTaubinIters" value="0" min="0" max="30" />
+            </div>
+            <div class="field hidden" id="cumeshDcWrap">
+              <div class="field-label">DC сетка</div>
+              <select id="cumeshDcRes">
+                <option value="256">256³</option>
+                <option value="384" selected>384³</option>
+                <option value="512">512³</option>
+              </select>
+            </div>
+          </div>
+          <button type="button" class="btn btn-sm btn-primary" id="btnRunCuMeshPost" style="margin-top:6px;width:100%">
+            ⚡ Запустить упрощение / ремонт на активной сетке
+          </button>
+          <div class="hint" style="margin-top:4px">Создаёт новую версию геометрии в библиотеке, не затирая исходник.</div>
         </div>
       </div>
 
@@ -644,6 +703,21 @@
           <button type="button" class="btn btn-sm btn-primary hidden" id="btnEnhanceExistingPbr" style="margin-top:4px">
             ⚡ Собрать 4K Normal/AO + 1.5M PBR для активной модели
           </button>
+          <div id="unbakeWrap" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.18)">
+            <div class="field">
+              <div class="field-label">Выдавливание 4K Normal → 3D (Unbake, опц.)</div>
+              <select id="unbakePresetSelect">
+                <option value="keep_original_sharp" selected>★ Original — исходная сетка + 4K Normal (без Unbake, по умолчанию)</option>
+                <option value="unbake_gn_crisp_1lvl">CuMesh Unbake GN (1 ур., нормали 1.35× · меньше сглаживания)</option>
+                <option value="unbake_gn_smooth">CuMesh Unbake GN (2 ур. PN · аккуратнее грани, чуть сглаживает)</option>
+                <option value="unbake_pcg_coarse">CuMesh Unbake PCG (для грубых болванок 10k–40k без High-Poly)</option>
+              </select>
+            </div>
+            <div id="unbakePresetHint" class="hint" style="margin-top:4px;line-height:1.35">Ничего не сглаживает: 100% оригинальные острые фаски + микрорельеф на 4K карте нормалей (а для честных 1.5M полигонов без сглаживания используйте Метод 2).</div>
+            <button type="button" class="btn btn-sm hidden" id="btnUnbakeRelief" style="margin-top:6px;width:100%" title="Опционально: превращает 4K карту нормалей в 3D-рельеф (на уже детальных 125k сетках слегка смягчает острые фаски)">
+              🗿 Запустить Unbake 4K Normal → 3D-рельеф
+            </button>
+          </div>
         </div>
 
         <!-- PRO SETTINGS FOR TEX -->
@@ -706,9 +780,10 @@
               <div class="field">
                 <div class="field-label">Метод UV-развёртки</div>
                 <select id="tex_uv_method">
-                  <option value="auto" selected>Авто (xatlas → Blender SmartUV)</option>
-                  <option value="xatlas">xatlas (строго)</option>
-                  <option value="blender_smart">Blender SmartUV (~3с, high-genus)</option>
+                  <option value="auto" selected>Авто (CuMesh GPU → xatlas → Blender SmartUV)</option>
+                  <option value="cumesh">CuMesh GPU (кластерный LSCM + xatlas, ~1–3с)</option>
+                  <option value="xatlas">xatlas CPU (строго)</option>
+                  <option value="blender_smart">Blender SmartUV (~3–16с, high-genus)</option>
                 </select>
               </div>
               <div class="field-row">
@@ -906,6 +981,21 @@
             <input type="checkbox" id="ut_export_highpoly_pbr" />
             <span><b>💎 Метод 2 · High-Poly 1.5M PBR</b> <span class="hint">(честные 1.5M △)</span></span>
           </label>
+          <div id="utUnbakeWrap" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(148,163,184,0.18)">
+            <div class="field">
+              <div class="field-label">Выдавливание 4K Normal → 3D (Unbake, опц.)</div>
+              <select id="utUnbakePresetSelect">
+                <option value="keep_original_sharp" selected>★ Original — исходная сетка + 4K Normal (без Unbake, по умолчанию)</option>
+                <option value="unbake_gn_crisp_1lvl">CuMesh Unbake GN (1 ур., нормали 1.35× · меньше сглаживания)</option>
+                <option value="unbake_gn_smooth">CuMesh Unbake GN (2 ур. PN · аккуратнее грани, чуть сглаживает)</option>
+                <option value="unbake_pcg_coarse">CuMesh Unbake PCG (для грубых болванок 10k–40k без High-Poly)</option>
+              </select>
+            </div>
+            <div id="utUnbakePresetHint" class="hint" style="margin-top:4px;line-height:1.35">Ничего не сглаживает: 100% оригинальные острые фаски + микрорельеф на 4K карте нормалей (а для честных 1.5M полигонов без сглаживания используйте Метод 2).</div>
+            <button type="button" class="btn btn-sm hidden" id="btnUtUnbakeRelief" style="margin-top:6px;width:100%" title="Опционально: превращает 4K карту нормалей в 3D-рельеф (на уже детальных 125k сетках слегка смягчает острые фаски)">
+              🗿 Запустить Unbake 4K Normal → 3D-рельеф
+            </button>
+          </div>
         </div>
 
         <!-- PRO SETTINGS FOR ULTRATEX -->
@@ -933,8 +1023,9 @@
                 <div class="field">
                   <div class="field-label">Метод UV</div>
                   <select id="ut_uv_method">
-                    <option value="auto" selected>Авто (xatlas → Blender SmartUV)</option>
-                    <option value="xatlas">xatlas</option>
+                    <option value="auto" selected>Авто (CuMesh GPU → xatlas → Blender SmartUV)</option>
+                    <option value="cumesh">CuMesh GPU (~1–3с)</option>
+                    <option value="xatlas">xatlas CPU</option>
                     <option value="blender_smart">Blender SmartUV</option>
                   </select>
                 </div>
@@ -1024,6 +1115,7 @@
             <button class="hud-btn" data-viewmode="wire" title="Сетка топологии поверх студийной глины">Wire</button>
             <button class="hud-btn" data-viewmode="ao" title="Чистый Ambient Occlusion (GTAO)">AO</button>
             <button class="hud-btn" data-viewmode="normal" title="Карта нормалей">Normals</button>
+            <button class="hud-btn" data-viewmode="xray" title="Рентген внутренних полостей, толщины стенок и скрытых флоатеров">X-Ray</button>
             <button class="hud-btn" data-viewmode="uv" title="Проверка UV-развёртки">UV</button>
           </div>
 
@@ -1724,6 +1816,6 @@
 </div>
 
 <div class="toast-wrap" id="toastWrap"></div>
-<script type="module" src="/static/app.js?v=4.2"></script>
+<script type="module" src="/static/app.js?v=4.7"></script>
 </body>
 </html>

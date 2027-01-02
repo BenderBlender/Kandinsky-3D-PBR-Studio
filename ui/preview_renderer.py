@@ -483,20 +483,20 @@ scene.collection.objects.link(cam)
 scene.camera = cam
 
 os.makedirs(out_dir, exist_ok=True)
-# 12 cameras: 8 around 360 deg + Top + Under + 2 front macro close-ups
+# 12 cameras: 8 around 360 deg (tight framing) + Top + Under + 2 front macro close-ups
 cams = [
-    (0.0,   6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (45.0,  8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (90.0,  6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (135.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (180.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (225.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (270.0, 6.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (315.0, 8.0, 3.05, 50.0, (0.0, 0.0, 0.0)),
-    (0.0,  75.0, 3.10, 50.0, (0.0, 0.0, 0.04)),
-    (-14.0,-30.0,2.80, 52.0, (0.0, 0.0, 0.04)),
-    (4.0,   5.0, 1.50, 75.0, (0.0, -0.14, 0.18)),
-    (0.0,   2.0, 1.65, 72.0, (0.0, -0.14,-0.22)),
+    (0.0,   6.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (45.0,  8.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (90.0,  6.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (135.0, 8.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (180.0, 8.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (225.0, 8.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (270.0, 6.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (315.0, 8.0, 2.55, 52.0, (0.0, 0.0, 0.0)),
+    (0.0,  75.0, 2.65, 52.0, (0.0, 0.0, 0.04)),
+    (-14.0,-30.0,2.45, 54.0, (0.0, 0.0, 0.04)),
+    (4.0,   5.0, 1.35, 78.0, (0.0, -0.14, 0.18)),
+    (0.0,   2.0, 1.45, 74.0, (0.0, -0.14,-0.22)),
 ]
 for idx, (az, el, dist, lens, tgt) in enumerate(cams):
     cam_d.lens = lens
@@ -528,17 +528,29 @@ _INSPECTION_LABELS = [
 ]
 
 
+_KEY_CLOSEUP_VIEWS: list[tuple[int, str]] = [
+    (0, "01_front_0deg.png"),
+    (1, "02_three_quarter_45deg.png"),
+    (2, "03_right_90deg.png"),
+    (4, "04_back_180deg.png"),
+    (6, "05_left_270deg.png"),
+    (10, "06_macro_detail.png"),
+]
+
+
 def render_inspection_sheet(
     mesh_path: str | Path,
     sheet_path: str | Path,
     *,
     mode: str = "pbr",
     blender_path: str | Path | None = None,
-    tile_size: int = 400,
+    tile_size: int = 768,
     samples: int = 16,
-    timeout_seconds: float = 240.0,
+    timeout_seconds: float = 360.0,
+    closeup_dir: str | Path | None = None,
+    closeup_size: int = 1024,
 ) -> dict[str, Any]:
-    """Render a labeled 4x3 (12-camera) 360-degree + macro QA inspection contact sheet."""
+    """Render a large labeled 4x3 (12-camera) 360-degree + macro QA sheet and optional native 1024px shots."""
     from PIL import ImageDraw, ImageFont
 
     _pin_temp_env()
@@ -553,6 +565,8 @@ def render_inspection_sheet(
         return {"ok": False, "mode": mode_norm, "error": "Blender executable not found."}
 
     sheet_out = Path(sheet_path)
+    render_size = max(int(tile_size), int(closeup_size)) if closeup_dir is not None else int(tile_size)
+    closeup_paths: list[str] = []
     try:
         with tempfile.TemporaryDirectory(prefix="k3d-inspect-", dir=str(TMP_DIR)) as tmp_str:
             tmp_dir = Path(tmp_str)
@@ -577,7 +591,7 @@ def render_inspection_sheet(
                 str(blender_input),
                 str(render_dir),
                 mode_norm,
-                str(int(tile_size)),
+                str(render_size),
                 str(int(samples)),
                 str(TMP_DIR),
             ]
@@ -599,19 +613,29 @@ def render_inspection_sheet(
                     "error": f"Blender inspection failed (code {proc.returncode}): {diag}",
                 }
 
-            hdr = 28
+            hdr = 36
             cols, rows = 4, 3
             sheet = Image.new("RGB", (tile_size * cols, (tile_size + hdr) * rows), (12, 16, 24))
             draw = ImageDraw.Draw(sheet)
             font = None
             for font_name in ("seguisb.ttf", "segoeui.ttf", "arialbd.ttf"):
                 try:
-                    font = ImageFont.truetype(font_name, 14)
+                    font = ImageFont.truetype(font_name, 19)
                     break
                 except Exception:
                     continue
             if font is None:
                 font = ImageFont.load_default()
+
+            if closeup_dir is not None:
+                cdir = Path(closeup_dir)
+                cdir.mkdir(parents=True, exist_ok=True)
+                for idx, fname in _KEY_CLOSEUP_VIEWS:
+                    tp = render_dir / f"view_{idx:02d}.png"
+                    if tp.is_file():
+                        dst_c = cdir / fname
+                        shutil.copy2(tp, dst_c)
+                        closeup_paths.append(str(dst_c))
 
             for idx, lbl in enumerate(_INSPECTION_LABELS):
                 tp = render_dir / f"view_{idx:02d}.png"
@@ -619,9 +643,12 @@ def render_inspection_sheet(
                     return {"ok": False, "mode": mode_norm, "error": f"Missing inspection tile: {tp.name}"}
                 r, c = divmod(idx, cols)
                 x0, y0 = c * tile_size, r * (tile_size + hdr)
-                draw.text((x0 + 10, y0 + 6), lbl, fill=(235, 242, 250), font=font)
+                draw.text((x0 + 12, y0 + 7), lbl, fill=(235, 242, 250), font=font)
                 with Image.open(tp) as im:
-                    sheet.paste(im.convert("RGB"), (x0, y0 + hdr))
+                    tile = im.convert("RGB")
+                    if tile.size != (tile_size, tile_size):
+                        tile = tile.resize((tile_size, tile_size), Image.Resampling.LANCZOS)
+                    sheet.paste(tile, (x0, y0 + hdr))
 
             sheet_out.parent.mkdir(parents=True, exist_ok=True)
             sheet.save(sheet_out, format="PNG", optimize=True)
@@ -631,6 +658,9 @@ def render_inspection_sheet(
             "mode": mode_norm,
             "blender_path": blender,
             "sheet_path": str(sheet_out),
+            "closeup_shots": closeup_paths,
+            "tile_size": int(tile_size),
+            "closeup_size": int(render_size) if closeup_paths else 0,
             "cameras": len(_INSPECTION_LABELS),
             "elapsed_s": round(time.perf_counter() - t0, 2),
         }

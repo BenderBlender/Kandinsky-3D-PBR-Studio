@@ -498,15 +498,23 @@ def decorate_item(meta: dict[str, Any], job_dir: Path) -> dict[str, Any]:
     if thumb_path.is_file() and "thumb" not in urls:
         urls["thumb"] = file_url(str(thumb_path))
 
-    for sheet_name in ("clay_sheet", "pbr_sheet", "macro_comparison_sheet", "inspection_sheet"):
+    for sheet_name in ("clay_sheet", "pbr_sheet", "macro_comparison_sheet", "inspection_sheet", "unbaked_clay_sheet"):
         sp = job_dir / "preview" / f"{sheet_name}.png"
         if sp.is_file() and sheet_name not in urls:
             urls[sheet_name] = file_url(str(sp))
+    closeup_dir = job_dir / "preview" / "closeup_shots"
+    if closeup_dir.is_dir():
+        c_urls = [file_url(str(p)) for p in sorted(closeup_dir.glob("*.png")) if p.is_file()]
+        c_urls = [u for u in c_urls if u]
+        if c_urls:
+            urls["closeup_shots"] = c_urls
 
     if "coarse_glb" not in urls and (job_dir / "geometry" / "coarse.glb").is_file():
         urls["coarse_glb"] = file_url(str(job_dir / "geometry" / "coarse.glb"))
     if "detail_glb" not in urls and (job_dir / "geometry" / "detail.glb").is_file():
         urls["detail_glb"] = file_url(str(job_dir / "geometry" / "detail.glb"))
+    if "unbaked_relief_glb" not in urls and (job_dir / "geometry" / "unbaked_relief.glb").is_file():
+        urls["unbaked_relief_glb"] = file_url(str(job_dir / "geometry" / "unbaked_relief.glb"))
     if "textured_glb" not in urls and (job_dir / "textures" / "textured_mesh.glb").is_file():
         urls["textured_glb"] = file_url(str(job_dir / "textures" / "textured_mesh.glb"))
     if "textured_normal_glb" not in urls and (job_dir / "textures" / "textured_normal_4k.glb").is_file():

@@ -1,0 +1,13 @@
+{
+  "mcpServers": {
+    "kandinsky3d-studio": {
+      "command": "M:/Neyrosety/Kandinsky3D-geo/.venv/Scripts/python.exe",
+      "args": [
+        "-B",
+        "-X",
+        "utf8",
+        "M:/Neyrosety/Kandinsky3D-geo/tools/kandinsky3d_studio_mcp.py"
+      ]
+    }
+  }
+}

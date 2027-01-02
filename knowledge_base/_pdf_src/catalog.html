@@ -45,7 +45,7 @@
   <div class="card">
     <strong>Для AI-агентов</strong>
     <ul>
-      <li>Корневой <code>AGENTS.md</code> (&lt; 24 KB) и <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) указывают на все 5 скиллов.</li>
+      <li>Корневой <code>AGENTS.md</code> (&lt; 24 KB) и <code>CLAUDE.md</code> (<code>@AGENTS.md</code>) указывают на все 6 скиллов.</li>
       <li><code>GET /api/knowledge-base</code> и <code>GET /api/capabilities</code> отдают реестр программно.</li>
       <li>Чёткое разделение: доки в <code>knowledge_base/</code>, модели в <code>library/</code>, кэш в <code>.tmp/</code>.</li>
     </ul>
@@ -61,6 +61,7 @@
     <tr><td><strong>03</strong><br><code>03_highpoly_relief_normal_ao_uv/</code></td><td>Рельеф <code>1.5M → 4K/8K</code></td><td><span class="badge">ACTIVE v1.0</span></td><td>Метод 1 (<code>4K OpenGL Normal</code> + Lengyel <code>TANGENT</code>), Метод 2 (seam-safe UV на <code>1.5M △</code>, <code>0</code> растяжений), 26-лучевой <code>4K AO/Cavity</code> и <code>ORM</code>.</td></tr>
     <tr><td><strong>04</strong><br><code>04_visual_qa_12cam_and_studio_api/</code></td><td>QA <code>12 камер</code> и Studio API</td><td><span class="badge">ACTIVE v1.0</span></td><td>0-VRAM Blender 4.1.1 CPU Cycles (4-view и <strong>12 камер <code>360°+Макро</code></strong>), офлайн Three.js <code>0.170.0</code>, Union-Find библиотека и REST-автоматизация.</td></tr>
     <tr><td><strong>05</strong><br><code>05_funes_project_memory/</code></td><td>Локальная память <code>Funes-Pro</code></td><td><span class="badge">ACTIVE v1.0</span></td><td>Автономный offline CPU поиск прошлых чатов (<code>work/funes/</code>, RU+EN, <code>multilingual-e5-small</code>, защита <code>⚠ СТАРШЕ AGENTS.md</code>, Antigravity/Codex/Claude).</td></tr>
+    <tr><td><strong>06</strong><br><code>06_trellis3_cumesh_and_presets/</code></td><td><code>CuMesh</code> и пресеты <code>Original</code> vs <code>CuMesh</code></td><td><span class="badge">ACTIVE v1.0</span></td><td><code>CuMesh</code> Windows CUDA 12.8 без <code>nvdiffrast</code>, Группа А без потерь (<code>UV</code>, <code>BVH 23×</code>, <code>X-Ray</code>) и Группа Б (<code>Original</code> дефолт vs <code>CuMesh Taubin=0/1/2</code>, <code>CFG Rescale</code>, <code>Unbake</code>), тест на равных полигонах.</td></tr>
   </tbody>
 </table>
 
@@ -75,7 +76,8 @@
 ├── 02_dual_engine_pbr_texturing/       # ...
 ├── 03_highpoly_relief_normal_ao_uv/    # ...
 ├── 04_visual_qa_12cam_and_studio_api/  # ...
-└── 05_funes_project_memory/            # ...</div>
+└── 05_funes_project_memory/            # ...
+└── 06_trellis3_cumesh_and_presets/     # CuMesh, Original vs CuMesh, тесты на равных полигонах</div>
 
 <h2>3. Быстрые промпты для владельца</h2>
 <div class="prompt-box"><strong>Задействовать скилл:</strong> «Работаем по <code>knowledge_base/02_dual_engine_pbr_texturing/SKILL.md</code>. Проверь <code>nvidia-smi</code> и <code>/api/status</code>, выбери оптимальный движок (<code>SuperTex 4K</code> или <code>UltraTex</code>) и предложи план без потери качества.»</div>

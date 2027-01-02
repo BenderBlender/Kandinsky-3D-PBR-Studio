@@ -31,6 +31,7 @@ knowledge_base/
 ├── 03_highpoly_relief_normal_ao_uv/      # Скилл #03: Normal 4K, UV 1.5M, 4K AO/Cavity/ORM
 ├── 04_visual_qa_12cam_and_studio_api/    # Скилл #04: 12 камер 360°+Макро, Three.js, REST API
 └── 05_funes_project_memory/              # Скилл #05: Локальная память Funes-Pro (work/funes/)
+└── 06_trellis3_cumesh_and_presets/       # Скилл #06: CuMesh и пресеты Original vs CuMesh
 ```
 
 ---
@@ -52,3 +53,4 @@ knowledge_base/
 - **[`03_highpoly_relief_normal_ao_uv`](03_highpoly_relief_normal_ao_uv/SKILL.md)** (`active`, v1.0) — Движок `ui/highpoly_pbr.py`: Метод 1 (4K OpenGL Normal + Lengyel `TANGENT`), Метод 2 (seam-safe перенос UV на `1.5M △`, `0` растяжений), 26-лучевой 4K AO/Cavity, `ORM` и glTF `occlusionTexture`. [PDF](03_highpoly_relief_normal_ao_uv/README_RU.pdf).
 - **[`04_visual_qa_12cam_and_studio_api`](04_visual_qa_12cam_and_studio_api/SKILL.md)** (`active`, v1.0) — Blender 4.1.1 CPU Cycles (0 VRAM), осмотр **12 камер `360° + Макро`**, диагностические режимы Three.js `0.170.0` (`Flat Color`, `UV`, `AO`, `Normals`, A/B split), библиотека `ui/library.py` и HTTP API автоматизация. [PDF](04_visual_qa_12cam_and_studio_api/README_RU.pdf).
 - **[`05_funes_project_memory`](05_funes_project_memory/SKILL.md)** (`active`, v1.0) — Автономная локальная память `Funes-Pro` (`work/funes/`, RU/EN, offline CPU, 0 VRAM, защита `⚠ СТАРШЕ AGENTS.md`, Antigravity + Codex + Claude Code). [PDF](05_funes_project_memory/README_RU.pdf).
+- **[`06_trellis3_cumesh_and_presets`](06_trellis3_cumesh_and_presets/SKILL.md)** (`active`, v1.0) — Интеграция `TRELLIS.3 CuMesh` (Windows CUDA 12.8 без `nvdiffrast`), пресеты **`Original`** (максимум мелких деталей, дефолт) vs **`CuMesh`** (аккуратная сетка, `−64%` UV-швов, чуть сглаживает), `CFG Rescale`, `Unbake` и замеры на равных полигонах. [PDF](06_trellis3_cumesh_and_presets/README_RU.pdf).

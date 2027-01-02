@@ -36,3 +36,16 @@ Thumbs.db
 # Funes-Pro project-local memory (raw chats stay local)
 work/funes/
 .claude/settings.local.json
+
+# Local rollback backups
+work/backups/
+
+# Compiled CUDA/C++ extension build artifacts (tools/cumesh_ext)
+tools/cumesh_ext/build/
+*.pyd
+*.obj
+*.lib
+*.exp
+.ninja_deps
+.ninja_log
+build.ninja

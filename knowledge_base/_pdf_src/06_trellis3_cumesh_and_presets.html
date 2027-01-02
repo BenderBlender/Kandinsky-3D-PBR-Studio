@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Kandinsky3D Studio · Скилл 06 · TRELLIS.3 CuMesh и пресеты Original vs CuMesh</title>
+<style>
+  @page { size: A4; margin: 13mm 11mm 14mm 11mm; }
+  * { box-sizing: border-box; }
+  body { font-family: 'Segoe UI', Arial, sans-serif; color: #0f172a; background: #fff; font-size: 8.6pt; line-height: 1.35; margin: 0; }
+  .hero { background: linear-gradient(135deg, #0f172a 0%, #0f766e 100%); color: #f8fafc; padding: 12px 16px; border-radius: 10px; margin-bottom: 8px; }
+  .hero .kicker { font-size: 7.4pt; letter-spacing: 1.1px; text-transform: uppercase; color: #99f6e4; font-weight: 700; margin-bottom: 2px; }
+  .hero h1 { margin: 0 0 4px 0; font-size: 14.8pt; }
+  .hero p { margin: 0; color: #ccfbf1; font-size: 8.5pt; }
+  h2 { font-size: 10.4pt; color: #0f172a; border-bottom: 2px solid #cbd5e1; padding-bottom: 2px; margin: 8px 0 4px 0; page-break-after: avoid; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+  .card { border: 1px solid #cbd5e1; border-radius: 7px; padding: 7px 9px; background: #f8fafc; break-inside: avoid; }
+  table { width: 100%; border-collapse: collapse; margin: 4px 0 7px 0; font-size: 7.4pt; break-inside: avoid; }
+  th, td { border: 1px solid #cbd5e1; padding: 3px 4.5px; text-align: left; vertical-align: top; }
+  th { background: #e2e8f0; font-weight: 700; }
+  .num { text-align: right; white-space: nowrap; }
+  code { font-family: 'Consolas', monospace; font-size: 7.2pt; background: #f1f5f9; padding: 0.5px 2.5px; border-radius: 3px; }
+  .hero code { background: rgba(255,255,255,0.2); color: #fff; }
+  .img-box { border: 1px solid #cbd5e1; border-radius: 7px; padding: 4px; background: #fff; margin: 4px 0 6px 0; break-inside: avoid; text-align: center; }
+  .img-box img { width: 100%; height: auto; border-radius: 4px; display: block; }
+  .cap { font-size: 7.1pt; color: #475569; margin-top: 2px; }
+  .note { border-left: 4px solid #0f766e; background: #f0fdfa; padding: 5px 8px; border-radius: 0 6px 6px 0; font-size: 7.8pt; margin: 5px 0; break-inside: avoid; }
+</style>
+</head>
+<body>
+<div class="hero">
+  <div class="kicker">Kandinsky3D Studio · База знаний · Скилл #06 · ACTIVE v1.0 · RTX 4090</div>
+  <h1>TRELLIS.3 <code>CuMesh</code> и пресеты <code>Original</code> vs <code>CuMesh</code></h1>
+  <p>Честное разделение на Группу А (ускорение без потерь 3D-деталей) и Группу Б (выбор между максимальной резкостью <code>Original</code> и аккуратной, чуть сглаженной сеткой <code>CuMesh</code>).</p>
+</div>
+
+<div class="grid2">
+  <div class="card">
+    <strong>Группа А — БЕЗ сглаживания (включены всегда)</strong><br>
+    • <code>CuMesh GPU UV</code> (<code>pad=0</code>): грани 1-в-1, <code>−37..42%</code> швов.<br>
+    • <code>GPU BVH</code> в Методе 1 (<code>4K Normal</code>): поиск в <strong><code>23×</code></strong> быстрее (<code>PSNR 73.7 dB</code>, <code>0.0056°</code>).<br>
+    • Режим <code>X-Ray</code> во вьюере: рентген толщины и внутренностей.
+  </div>
+  <div class="card">
+    <strong>Группа Б — раздельные пресеты (резкость по умолчанию)</strong><br>
+    • <strong><code>Original</code></strong> (дефолт): <code>mesh_simplifier="original"</code>, postprocess <code>original</code>, <code>CFG Rescale=0.0</code>, <code>Unbake=off</code>.<br>
+    • <strong><code>CuMesh</code></strong> (выбор): <code>balanced_cumesh</code>, <code>for_texture_100k_cumesh</code>, <code>cumesh_taubin0/1/2</code>, <code>cumesh_remesh_dc</code>.
+  </div>
+</div>
+
+<h2>1. Честный тест на равных полигонах (<code>space_orc_head_ultra</code>, эталон <code>1 500 000</code> треуг.)</h2>
+<table>
+  <thead>
+    <tr><th>Вариант</th><th class="num">Треуг.</th><th class="num">GPU / VRAM</th><th><code>.pt</code>?</th><th class="num"><code>GT→mesh</code> mean</th><th class="num"><code>mesh→GT</code></th><th class="num"><code>q</code> mean</th><th class="num">Иголки <code>&lt;0.15</code></th><th class="num">Вырожд.</th><th class="num">UV-швы</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><strong>OLD A</strong> (<code>Original redecode</code>)</td><td class="num">125 000</td><td class="num">12.41 с / 15.56 ГБ</td><td>Да</td><td class="num"><strong>0.000046</strong></td><td class="num">0.000095</td><td class="num">0.7251</td><td class="num">870 (0.70%)</td><td class="num">7</td><td class="num">2 129</td></tr>
+    <tr><td><strong>OLD B</strong> (<code>Original _libmesh</code>)</td><td class="num">125 000</td><td class="num"><strong>0.21 с</strong> / 0.54 ГБ</td><td>Нет</td><td class="num"><strong>0.000050</strong></td><td class="num">0.000084</td><td class="num">0.6757</td><td class="num">1 619 (1.30%)</td><td class="num">8</td><td class="num">2 496</td></tr>
+    <tr><td><strong>NEW</strong> (<code>CuMesh Taubin=0</code>)</td><td class="num">123 520</td><td class="num">0.22 с / <strong>0.36 ГБ</strong></td><td>Нет</td><td class="num">0.000128</td><td class="num"><strong>0.000064</strong></td><td class="num"><strong>0.8170</strong></td><td class="num"><strong>120 (0.10%)</strong></td><td class="num"><strong>0</strong></td><td class="num"><strong>891</strong></td></tr>
+    <tr><td><strong>OLD</strong> (<code>Original _libmesh</code>)</td><td class="num">240 000</td><td class="num"><strong>0.18 с</strong> / 0.54 ГБ</td><td>Нет</td><td class="num"><strong>0.000028</strong></td><td class="num">0.000049</td><td class="num">0.6906</td><td class="num">2 342 (0.98%)</td><td class="num">8</td><td class="num">—</td></tr>
+    <tr><td><strong>NEW</strong> (<code>CuMesh Taubin=0</code>)</td><td class="num">222 662</td><td class="num">0.24 с / <strong>0.36 ГБ</strong></td><td>Нет</td><td class="num">0.000077</td><td class="num"><strong>0.000033</strong></td><td class="num"><strong>0.8246</strong></td><td class="num"><strong>142 (0.06%)</strong></td><td class="num"><strong>0</strong></td><td class="num">—</td></tr>
+    <tr><td><strong>NEW</strong> (<code>CuMesh Taubin=1</code>)</td><td class="num">239 738</td><td class="num">0.22 с / <strong>0.36 ГБ</strong></td><td>Нет</td><td class="num">0.000071</td><td class="num"><strong>0.000031</strong></td><td class="num"><strong>0.8271</strong></td><td class="num"><strong>138 (0.06%)</strong></td><td class="num"><strong>0</strong></td><td class="num">—</td></tr>
+  </tbody>
+</table>
+
+<div class="note"><strong>Главный вывод:</strong> <code>Original</code> даёт больше мелких деталей (<code>~2.6×</code> точнее на острых кромках <code>GT→mesh</code>) и тоже работает за <code>0.2 с</code>. <code>CuMesh</code> даёт более аккуратную и ровную сетку (<code>13.5–16.5×</code> меньше иголок, <code>0</code> вырожд. граней, <code>−64%</code> UV-швов и встроенный ремонт дыр), но из-за <code>lambda_skinny=5e-3</code> чуть сглаживает микрокромки.</div>
+
+<div class="img-box">
+  <img src="../06_trellis3_cumesh_and_presets/examples/eq_125k_redwax_old_vs_cumesh.jpg" alt="125k RedWax Original vs CuMesh">
+  <div class="cap">Живой вьюпорт (<code>MatCap RedWax</code>): <code>Original redecode 125k</code> (слева) vs <code>CuMesh Taubin=0 123.5k</code> (справа).</div>
+</div>
+<div class="img-box">
+  <img src="../06_trellis3_cumesh_and_presets/examples/eq_125k_wire_old_vs_cumesh.jpg" alt="125k Wire Original vs CuMesh">
+  <div class="cap">Живой вьюпорт (<code>Wire + Studio Clay + GTAO</code>): у <code>Original _libmesh</code> больше вытянутых щепок (<code>1 619</code>), у <code>CuMesh</code> сетка ровнее (<code>120</code> иголок, <code>−64%</code> UV-швов).</div>
+</div>
+
+<h2>2. Дополнительные тесты: UV, ремонт дыр, BVH, Unbake и CFG Rescale</h2>
+<div class="grid2">
+  <div class="img-box">
+    <img src="../06_trellis3_cumesh_and_presets/examples/uv_checker_blender_vs_cumesh.jpg" alt="UV Checker Blender vs CuMesh">
+    <div class="cap"><code>CuMesh GPU UV</code>: <code>2 122</code> шва vs <code>3 377</code> у Blender (<code>−37%</code>, <code>0%</code> потерь 3D).</div>
+  </div>
+  <div class="img-box">
+    <img src="../06_trellis3_cumesh_and_presets/examples/cfg_rescale_00_vs_07_terracotta.jpg" alt="CFG Rescale 0.0 vs 0.7">
+    <div class="cap"><code>CFG Rescale 0.0</code> (резкий дефолт) vs <code>0.7</code> (сглаживание, площадь <code>−1.8%</code>).</div>
+  </div>
+</div>
+
+<table>
+  <thead><tr><th>Модуль / проверка</th><th>Ключевые цифры на RTX 4090</th><th>Выбранный стандарт</th></tr></thead>
+  <tbody>
+    <tr><td>Ремонт дыр и обломков</td><td><code>3</code> дыры + <code>5</code> обломков → <code>0</code> за <code>0.17 с</code> (PyTorch <code>float64</code> обход CUB-бага); <code>Motoruota</code> <code>0.09 с</code> / DC <code>0.32 с</code></td><td><code>cumesh_taubin0/1</code>, <code>cumesh_remesh_dc</code></td></tr>
+    <tr><td>Метод 1 <code>4K Normal BVH</code></td><td>Поиск <code>7.04 с → 0.30 с</code> (<strong><code>23×</code></strong>), весь прогон <code>40.0 с → 26.0 с</code>, <code>PSNR 73.7 dB</code>, <code>0.0056°</code></td><td>Всегда включён (<code>use_cumesh_bvh=True</code>)</td></tr>
+    <tr><td><code>Unbake 4K Normal → 3D</code></td><td>На детальной <code>125k</code> <code>GN 306k</code> даёт <code>err 0.000183</code> против <code>0.000072</code>; на грубой <code>25k</code> <code>PCG</code> спасает форму</td><td>По умолчанию выкл. (<code>keep_original_sharp</code>)</td></tr>
+    <tr><td><code>CFG Rescale</code></td><td>На <code>CFG=7.5</code> гасит передутие (<code>−1.8%</code>), но сглаживает поры и шрамы</td><td>По умолчанию <code>0.0</code>; <code>stylized_mild/smooth_cfg</code></td></tr>
+    <tr><td>Автотесты и MCP</td><td><code>54 / 54 OK</code>; stdio MCP <code>kandinsky3d-studio</code> (<code>11</code> инструментов)</td><td>Обязателен честный A/B на равных полигонах</td></tr>
+  </tbody>
+</table>
+</body>
+</html>

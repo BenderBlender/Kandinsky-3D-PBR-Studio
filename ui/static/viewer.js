@@ -612,6 +612,43 @@ function createScenePane(container) {
   const uvCheckerTex = createUVCheckerTexture();
 
   const normalMat = new THREE.MeshNormalMaterial({ side: THREE.DoubleSide });
+  const xrayMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uNearColor: { value: new THREE.Color(0x2563eb) },
+      uFarColor: { value: new THREE.Color(0x38bdf8) },
+      uRimColor: { value: new THREE.Color(0xf97316) },
+    },
+    vertexShader: `
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        vec4 worldPos = modelMatrix * vec4(position, 1.0);
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        vViewDir = normalize(cameraPosition - worldPos.xyz);
+        gl_Position = projectionMatrix * viewMatrix * worldPos;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uNearColor;
+      uniform vec3 uFarColor;
+      uniform vec3 uRimColor;
+      varying vec3 vWorldNormal;
+      varying vec3 vViewDir;
+      void main() {
+        float ndotv = abs(dot(normalize(vWorldNormal), normalize(vViewDir)));
+        float fresnel = pow(clamp(1.0 - ndotv, 0.0, 1.0), 1.6);
+        vec3 baseCol = mix(uNearColor * 0.24, uFarColor * 0.45, fresnel);
+        vec3 col = baseCol + uRimColor * pow(fresnel, 3.0) * 0.55;
+        float alpha = clamp(0.14 + 0.58 * fresnel, 0.0, 0.85);
+        gl_FragColor = vec4(col * alpha, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
   const matcapMat = new THREE.MeshMatcapMaterial({
     matcap: matcapTextures.studio_grey,
     side: THREE.DoubleSide,
@@ -791,7 +828,7 @@ function createScenePane(container) {
       gtaoPass.enabled = true;
       gtaoPass.output = GTAOPass.OUTPUT.Denoise;
       gtaoPass.blendIntensity = 1.0;
-    } else if (['flat', 'normal', 'uv'].includes(currentMode)) {
+    } else if (['flat', 'normal', 'uv', 'xray'].includes(currentMode)) {
       gtaoPass.enabled = false;
       gtaoPass.output = GTAOPass.OUTPUT.Default;
     } else {
@@ -851,6 +888,8 @@ function createScenePane(container) {
         obj.material = clayMat;
       } else if (mode === 'normal') {
         obj.material = normalMat;
+      } else if (mode === 'xray') {
+        obj.material = xrayMat;
       } else if (mode === 'matcap') {
         matcapMat.matcap = matcapTextures[currentMatcapVariant] || matcapTextures.studio_grey;
         matcapMat.needsUpdate = true;
